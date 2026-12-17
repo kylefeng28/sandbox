@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sb"
+version = "0.1.0"
+description = "Semi-sandboxed environments with bubblewrap/srt and overlay fs"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+sb = "sb.cli:main"
+
+[tool.setuptools]
+packages = ["sb"]
