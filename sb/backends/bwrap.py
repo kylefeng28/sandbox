@@ -84,11 +84,25 @@ class BwrapBackend(Backend):
             emitted[home] = ("rw", True)
 
         # ---- gather rules
-        items = self._collect(policy, env, home)
+        items, links, origin = self._collect(policy, env, home)
 
-        # ---- path rules, shallow -> deep
+        # ---- path rules, shallow -> deep (symlinked rules already replaced
+        # by their real targets)
         for path, mode in items:
-            self._emit_rule(a, path, mode, policy, ctx, emitted)
+            self._emit_rule(a, path, mode, policy, ctx, emitted,
+                            rid_path=origin.get(path, path))
+
+        # ---- recreate symlinked rule paths (after all mounts so nothing
+        # shadows them). Skipped when an ancestor mount already shows the
+        # host link (permissive / rw parents); needed under empty tmpfs.
+        for link, real in links:
+            anc, info = self._nearest(emitted, link)
+            if anc is not None and info and not info[1]:
+                continue
+            parent = os.path.dirname(link)
+            if parent and parent != "/":
+                a += ["--dir", parent]
+            a += ["--symlink", real, link]
 
         # ---- environment
         a += ["--clearenv"]
@@ -156,7 +170,30 @@ class BwrapBackend(Backend):
             for g in resolve.expand_globs(globs, bases):
                 put(g, "deny")
 
-        return sorted(concrete.items(), key=lambda kv: (_depth(kv[0]), kv[0]))
+        # A rule path that is itself a symlink cannot be a mount destination
+        # ("Can't mount on symlink destination"). Mount its real target at the
+        # real path instead and recreate the link inside the sandbox.
+        # realpath handles chains and relative link targets.
+        final: dict = {}
+        links: list = []
+        origin: dict = {}   # real path -> original rule path (overlay ids)
+
+        def put2(p, m):
+            cur = final.get(p)
+            if cur is None or rank[m] >= rank[cur]:
+                final[p] = m
+
+        for p, m in concrete.items():
+            if os.path.islink(p):
+                real = os.path.realpath(p)
+                put2(real, m)
+                origin.setdefault(real, p)
+                if m != "deny" and real != p and os.path.lexists(real):
+                    links.append((p, real))
+            else:
+                put2(p, m)
+        links.sort(key=lambda lr: (_depth(lr[0]), lr[0]))
+        return sorted(final.items(), key=lambda kv: (_depth(kv[0]), kv[0])), links, origin
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -168,7 +205,7 @@ class BwrapBackend(Backend):
         return (best, emitted[best]) if best is not None else (None, None)
 
     def _emit_rule(self, a: list, path: str, mode: str, policy: Policy,
-                   ctx: LaunchContext, emitted: dict) -> None:
+                   ctx: LaunchContext, emitted: dict, rid_path: str = "") -> None:
         if not os.path.lexists(path):
             if mode != "deny" and policy.workspace and path == policy.workspace.path:
                 raise BackendError(f"workspace {path} does not exist")
@@ -203,7 +240,7 @@ class BwrapBackend(Backend):
                 raise BackendError(f"{mode} needs a directory: {path}")
             a += ["--overlay-src", real]
             if mode == "overlay":
-                rid = rule_id(path)
+                rid = rule_id(rid_path or path)
                 dirs = ctx.overlays.get(rid)
                 if not dirs:
                     raise BackendError(

@@ -160,6 +160,48 @@ class GoldenArgv(ArgvBase):
         self.assertIn((pd, pd), pairs(a, "--ro-bind", 2))
         self.assertIn((real, real), pairs(a, "--ro-bind", 2))
 
+    def _linked(self):
+        """~/.claude -> ../dot/llm/claude (relative, via a chain)."""
+        real = os.path.join(self.home, "dot", "llm", "claude"); os.makedirs(real)
+        mid = os.path.join(self.home, "dot", "mid")
+        os.symlink(real, mid)
+        link = os.path.join(self.home, ".claude")
+        os.symlink(os.path.join("dot", "mid"), link)
+        return link, real
+
+    def test_symlink_rule_allowlist(self):
+        link, real = self._linked()
+        a = self.build(pol(rules=[PathRule(link, "rw")]))
+        self.assertIn((real, real), pairs(a, "--bind", 2))
+        self.assertNotIn((real, link), pairs(a, "--bind", 2))
+        self.assertIn((real, link), pairs(a, "--symlink", 2))
+        # ancestor of the target is not exposed
+        self.assertNotIn((os.path.join(self.home, "dot"),) * 2, pairs(a, "--bind", 2))
+        self.assertLess(a.index(real), a.index("--symlink", a.index(real)))
+
+    def test_symlink_rule_permissive_no_symlink_emitted(self):
+        link, real = self._linked()
+        a = self.build(pol(root="permissive", rules=[PathRule(link, "rw")]))
+        self.assertIn((real, real), pairs(a, "--bind", 2))
+        self.assertEqual([p for p in pairs(a, "--symlink", 2) if p[1] == link], [])
+
+    def test_symlink_rule_under_mounted_tree(self):
+        link, real = self._linked()
+        a = self.build(pol(root="permissive", rules=[PathRule(self.home, "rw"), PathRule(link, "ro")]))
+        self.assertNotIn(link, [x for p in pairs(a, "--ro-bind", 2) for x in p])
+
+    def test_symlink_deny(self):
+        link, real = self._linked()
+        a = self.build(pol(root="permissive", rules=[PathRule(link, "deny")]))
+        self.assertIn((real,), pairs(a, "--tmpfs", 1))
+        self.assertNotIn((link,), pairs(a, "--tmpfs", 1))
+
+    def test_symlink_overlay_uses_link_rule_id(self):
+        link, real = self._linked()
+        ctx = LaunchContext(overlays={rule_id(link): ("/u", "/w")})
+        a = self.build(pol(root="permissive", rules=[PathRule(link, "overlay")]), instance_dirs=ctx)
+        self.assertIn(("/u", "/w", real), pairs(a, "--overlay", 3))
+
     def test_seccomp_and_no_command(self):
         a = self.build(pol(), seccomp_fd=7)
         self.assertEqual(pairs(a, "--seccomp", 1), [("7",)])
@@ -201,6 +243,23 @@ class Integration(ArgvBase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertTrue(os.path.exists(os.path.join(self.ws, "f")))
                 self.assertFalse(os.path.exists(os.path.join(outside, "f")))
+
+    def test_symlinked_rule_path(self):
+        real = os.path.join(self.r, "dot", "claude"); os.makedirs(real)
+        open(os.path.join(real, "cfg"), "w").write("c")
+        open(os.path.join(self.r, "dot", "other"), "w").write("o")
+        link = os.path.join(self.home, ".claude")
+        os.symlink(os.path.join("..", "dot", "claude"), link)
+        for root in ("allowlist", "permissive"):
+            with self.subTest(root=root):
+                p = self.policy(root, rules=[PathRule(link, "rw")])
+                r = self.run_sb(p, f"cat {link}/cfg && echo n > {link}/new")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(os.path.exists(os.path.join(real, "new")))
+                os.unlink(os.path.join(real, "new"))
+        p = self.policy("allowlist", rules=[PathRule(link, "rw")])
+        r = self.run_sb(p, f"! test -e {self.r}/dot/other")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_deny_hides_file(self):
         f = os.path.join(self.ws, "secret"); open(f, "w").write("s3cret")
