@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 NOT_IMPLEMENTED = 2
@@ -45,6 +46,163 @@ def _status_cmd(args: argparse.Namespace) -> int:
     return instance.cmd_status(args)
 
 
+def _launch_cmd(args: argparse.Namespace) -> int:
+    from sb import launch
+    return launch.cmd_launch(args)
+
+
+def _exec_cmd(args: argparse.Namespace) -> int:
+    from sb import launch
+    return launch.cmd_exec(args)
+
+
+def _overlay_rules(inst):
+    """[(rule_path, lower_dir, upper_dir)] for every persistent overlay rule."""
+    pol = inst.policy()
+    rules = list(pol.rules)
+    if pol.workspace is not None:
+        rules.append(pol.workspace)
+    seen, out = set(), []
+    for r in rules:
+        if r.mode == "overlay" and r.path not in seen:
+            seen.add(r.path)
+            out.append((r.path, r.path, str(inst.upper_dir(r.path)),
+                        str(inst.work_dir(r.path))))
+    return [(a, b, c, d) for a, b, c, d in out]
+
+
+def _select(inst, rules, paths):
+    """Route PATHS to rules: absolute -> containing rule; relative -> the
+    workspace rule if it is an overlay, else every rule.  Returns
+    {rule_path: [paths]} (rules without paths are omitted when PATHS given)."""
+    if not paths:
+        return {r[0]: None for r in rules}
+    pol = inst.policy()
+    ws = pol.workspace.path if pol.workspace is not None else None
+    routed: dict = {}
+    for p in paths:
+        if p.startswith("/"):
+            best = None
+            for r in rules:
+                base = r[0].rstrip("/")
+                if (p == r[0] or p.startswith(base + "/")) and (best is None or len(r[0]) > len(best)):
+                    best = r[0]
+            if best is None:
+                raise ValueError(f"{p!r} is not inside any overlay rule of this sandbox")
+            routed.setdefault(best, []).append(p)
+        else:
+            targets = [r[0] for r in rules if r[0] == ws] or [r[0] for r in rules]
+            for t in targets:
+                routed.setdefault(t, []).append(p)
+    from sb import overlay
+    for rule, ps in routed.items():
+        overlay.normalize_paths(ps, rule)   # raises ValueError on traversal
+    return routed
+
+
+def _load_for_overlay(name):
+    from sb import instance
+    try:
+        inst = instance.load(name)
+        rules = _overlay_rules(inst)
+    except instance.InstanceError as e:
+        print(f"sb: {e}", file=sys.stderr)
+        return None, None
+    if not rules:
+        print(f"sb: {name} has no overlay rules", file=sys.stderr)
+        return None, None
+    return inst, rules
+
+
+def _diff_cmd(args: argparse.Namespace) -> int:
+    from sb import overlay
+    inst, rules = _load_for_overlay(args.name)
+    if inst is None:
+        return 2
+    total = 0
+    for rule, lower, upper, _work in rules:
+        changes = overlay.walk_upper(upper, lower) if os.path.isdir(upper) else []
+        total += len(changes)
+        if changes:
+            if len(rules) > 1:
+                print(f"== {rule}")
+            sys.stdout.write(overlay.format_diff(changes, stat=args.stat))
+    if not total:
+        print("no changes")
+    return 0
+
+
+def _commit_cmd(args: argparse.Namespace) -> int:
+    from sb import overlay
+    inst, rules = _load_for_overlay(args.name)
+    if inst is None:
+        return 2
+    try:
+        routed = _select(inst, rules, args.paths)
+    except ValueError as e:
+        print(f"sb: {e}", file=sys.stderr)
+        return 2
+    snaps = inst.state().get("lower_snapshot")
+    if snaps is None and not args.force:
+        print("sb: warning: no lower snapshot recorded (never launched?); "
+              "skipping conflict check", file=sys.stderr)
+
+    def confirm(flagged):
+        if args.yes:
+            return True
+        if not sys.stdin.isatty():
+            print("sb: flagged changes need confirmation; re-run with --yes "
+                  "(refusing in non-interactive mode)", file=sys.stderr)
+            return False
+        print("These changes affect files the host may later execute:")
+        for c in flagged:
+            print(f"  {c.kind:<15} {c.rel_path}  [{c.flagged_reason}]")
+        return input("Commit them anyway? [y/N] ").strip().lower() in ("y", "yes")
+
+    rc = 0
+    for rule, lower, upper, _work in rules:
+        if rule not in routed or not os.path.isdir(upper):
+            continue
+        snap = None if snaps is None else snaps.get(rule, {})
+        try:
+            res = overlay.commit(upper, lower, routed[rule], lower_snapshot=snap,
+                                 confirm_flagged=confirm, force=args.force)
+        except ValueError as e:
+            print(f"sb: {e}", file=sys.stderr)
+            return 2
+        for c in res.applied:
+            print(f"committed {c.kind:<15} {c.rel_path}")
+        for c, why in res.conflicts:
+            print(f"conflict  {c.rel_path}: {why} (use --force to overwrite)", file=sys.stderr)
+        for c in res.refused_flagged:
+            print(f"refused   {c.rel_path}: flagged ({c.flagged_reason})", file=sys.stderr)
+        for c, why in res.errors:
+            print(f"error     {c.rel_path}: {why}", file=sys.stderr)
+        if not res.ok:
+            rc = 1
+    return rc
+
+
+def _reset_cmd(args: argparse.Namespace) -> int:
+    from sb import overlay
+    inst, rules = _load_for_overlay(args.name)
+    if inst is None:
+        return 2
+    try:
+        routed = _select(inst, rules, args.paths)
+        n = 0
+        for rule, _lower, upper, work in rules:
+            if rule not in routed or not os.path.isdir(upper):
+                continue
+            n += overlay.reset(upper, routed[rule],
+                               work_dir=work if routed[rule] is None else None)
+    except ValueError as e:
+        print(f"sb: {e}", file=sys.stderr)
+        return 2
+    print(f"discarded {n} entr{'y' if n == 1 else 'ies'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sb", description="Semi-sandboxed environments (bwrap/srt + overlayfs).")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
@@ -74,12 +232,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--backend", choices=["bwrap", "srt"])
     sp.set_defaults(func=_create_cmd)
 
-    sp = add("launch", "launch a shell (or REPL) in a sandbox", cmd_rest=True)
+    sp = add("launch", "launch a shell (or REPL) in a sandbox")
     sp.add_argument("name")
     sp.add_argument("--repl", action="store_true")
+    sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
+    sp.set_defaults(func=_launch_cmd)
 
-    sp = add("exec", "run a command in a sandbox", cmd_rest=True)
+    sp = add("exec", "run a command in a sandbox")
     sp.add_argument("name")
+    sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
+    sp.set_defaults(func=_exec_cmd)
 
     sp = add("ps", "list sandbox instances")
     sp.set_defaults(func=_ps_cmd)
@@ -112,15 +274,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("diff", "show overlay changes")
     sp.add_argument("name")
     sp.add_argument("--stat", action="store_true")
+    sp.set_defaults(func=_diff_cmd)
 
     sp = add("commit", "commit overlay changes to the real filesystem")
     sp.add_argument("name")
     sp.add_argument("paths", nargs="*")
-    sp.add_argument("--yes", action="store_true")
+    sp.add_argument("--yes", action="store_true", help="confirm flagged (persistent-escape) changes")
+    sp.add_argument("--force", action="store_true", help="overwrite lower files changed since launch")
+    sp.set_defaults(func=_commit_cmd)
 
     sp = add("reset", "discard overlay changes")
     sp.add_argument("name")
     sp.add_argument("paths", nargs="*")
+    sp.set_defaults(func=_reset_cmd)
 
     sp = add("fork", "fork a sandbox instance")
     sp.add_argument("name")

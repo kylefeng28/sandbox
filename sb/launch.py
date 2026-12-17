@@ -1,0 +1,201 @@
+"""``sb launch`` / ``sb exec`` on instances (TASKS M1.2).
+
+Flow: load instance -> ``Instance.policy()`` -> create persistent upper/work
+dirs for every ``overlay`` rule -> ``BwrapBackend.build_command`` -> run with
+``subprocess`` (not ``execvp``: state must be written after the run).
+
+``state.json`` keys written here: ``launch_hash``, ``last_launch``,
+``bwrap_version``, ``lower_snapshot``.
+
+Lower-snapshot design (used by M1.4 ``commit`` to detect lower changes)
+----------------------------------------------------------------------
+``lower_snapshot`` is ``{rule_path: {rel_path: [mtime_ns, size] | None}}``.
+For each upper entry (non-directory) the value is the (mtime_ns, size) of its
+*lower counterpart* as it was when we first saw that upper entry; ``None``
+means the lower had no such file (the entry was added by the sandbox).
+
+It is taken (:func:`snapshot_lower`) both before a run (for entries already
+in the upper) and after it (for entries created during the run), and entries
+already recorded are **never overwritten**. So the stored value is the lower
+state at the time the sandbox first diverged from it, which is the base the
+user's changes were made against. At commit time, a lower file whose current
+(mtime_ns, size) differs from the recorded one was modified behind the
+sandbox's back -> conflict. ``commit``/``reset`` must drop the recorded
+entries of what they applied/discarded (``clear_snapshot``).
+
+Caveat: lower files changed *during* a run before the sandbox touched them
+are recorded with their post-change stats (same-size-and-mtime edits are not
+detectable); acceptable for the conflict heuristic.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from typing import Optional, Sequence
+
+from sb import instance as I
+from sb import policy as P
+from sb.backends.base import BackendError, LaunchContext, rule_id
+from sb.backends.bwrap import BwrapBackend
+
+
+# ------------------------------------------------------------ lower snapshot
+
+def snapshot_lower(lower_dir: str, upper_dir: str) -> dict:
+    """``{rel_path: [mtime_ns, size] | None}`` for the lower counterpart of
+    every non-directory entry in ``upper_dir`` (``None`` if absent in lower)."""
+    out: dict = {}
+    upper_dir = str(upper_dir)
+    lower_dir = str(lower_dir)
+    for dirpath, dirnames, filenames in os.walk(upper_dir):
+        rel_dir = os.path.relpath(dirpath, upper_dir)
+        rel_dir = "" if rel_dir == "." else rel_dir
+        for fn in filenames:
+            rel = os.path.join(rel_dir, fn) if rel_dir else fn
+            try:
+                st = os.lstat(os.path.join(lower_dir, rel))
+                out[rel] = [st.st_mtime_ns, st.st_size]
+            except OSError:
+                out[rel] = None
+    return out
+
+
+def merge_snapshot(old: Optional[dict], new: dict) -> dict:
+    """Keep already-recorded entries; add only unseen ones."""
+    merged = dict(new)
+    merged.update(old or {})
+    return merged
+
+
+def clear_snapshot(inst: I.Instance, rule_path: str, rels=None) -> None:
+    """Drop recorded entries for ``rule_path`` (all, or just ``rels``)."""
+    st = inst.state()
+    snap = st.get("lower_snapshot") or {}
+    if rels is None:
+        snap.pop(rule_path, None)
+    else:
+        cur = snap.get(rule_path, {})
+        for r in rels:
+            cur.pop(r, None)
+        snap[rule_path] = cur
+    inst.update_state(lower_snapshot=snap)
+
+
+def _overlay_rules(pol: P.Policy) -> list:
+    return [r for r in P.effective_rules(pol) if r.mode == "overlay"]
+
+
+def _update_snapshots(inst: I.Instance, rules) -> None:
+    st = inst.state()
+    snap = st.get("lower_snapshot") or {}
+    for r in rules:
+        new = snapshot_lower(os.path.realpath(r.path), inst.upper_dir(r.path))
+        snap[r.path] = merge_snapshot(snap.get(r.path), new)
+    inst.update_state(lower_snapshot=snap)
+
+
+def bwrap_version(bwrap_bin: str = "bwrap") -> Optional[str]:
+    try:
+        r = subprocess.run([bwrap_bin, "--version"], capture_output=True,
+                           text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() or None
+
+
+# ------------------------------------------------------------------- launch
+
+def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bwrap"):
+    """Create overlay dirs and return ``(argv, policy, overlay_rules)``."""
+    env = dict(os.environ if env is None else env)
+    pol = inst.policy()
+    backend = pol.backend
+    if backend == "srt":
+        raise BackendError("srt backend not implemented yet")
+    orules = _overlay_rules(pol)
+    overlays = {}
+    for r in orules:
+        up, wk = inst.upper_dir(r.path), inst.work_dir(r.path)
+        up.mkdir(parents=True, exist_ok=True)
+        wk.mkdir(parents=True, exist_ok=True)
+        overlays[rule_id(r.path)] = (str(up), str(wk))
+    scratch = None
+    if pol.root == "allowlist":
+        inst.home_dir.mkdir(parents=True, exist_ok=True)
+        scratch = str(inst.home_dir)
+    ctx = LaunchContext(overlays=overlays, scratch_home=scratch)
+    argv = BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
+                                                 instance_dirs=ctx)
+    return argv, pol, orules
+
+
+def _wait(proc: subprocess.Popen) -> int:
+    while True:
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            continue  # the child got SIGINT too (same pgrp); keep waiting
+
+
+def run_instance(name: str, cmd: Sequence[str], env=None) -> int:
+    """Run ``cmd`` in instance ``name``; returns the exit code."""
+    inst = I.load(name)
+    argv, pol, orules = prepare(inst, cmd, env)
+    bin_ = argv[0]
+    if shutil.which(bin_) is None:
+        raise BackendError(f"{bin_} not found in PATH")
+    _update_snapshots(inst, orules)
+    inst.update_state(launch_hash=P.policy_hash(pol),
+                      last_launch=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                      bwrap_version=bwrap_version(bin_))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        proc = subprocess.Popen(argv)
+    except OSError as e:
+        raise BackendError(f"cannot run {bin_}: {e}") from None
+    rc = _wait(proc)
+    _update_snapshots(inst, orules)
+    if rc < 0:
+        rc = 128 - rc
+    return rc
+
+
+def default_shell() -> list:
+    sh = os.environ.get("SHELL", "")
+    if sh.startswith("/") and os.path.exists(sh):
+        return [sh]
+    return ["bash"]
+
+
+def _strip(cmd) -> list:
+    cmd = list(cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    return cmd
+
+
+def _run_cli(verb: str, args, cmd: list) -> int:
+    try:
+        return run_instance(args.name, cmd)
+    except (I.InstanceError, P.PolicyError, BackendError) as e:
+        print(f"sb {verb}: {e}", file=sys.stderr)
+        return 2
+
+
+def cmd_launch(args) -> int:
+    if getattr(args, "repl", False):
+        print("sb launch: --repl not implemented", file=sys.stderr)
+        return 2
+    return _run_cli("launch", args, _strip(args.cmd) or default_shell())
+
+
+def cmd_exec(args) -> int:
+    cmd = _strip(args.cmd)
+    if not cmd:
+        print("sb exec: no command given (use: sb exec NAME -- cmd ...)", file=sys.stderr)
+        return 2
+    return _run_cli("exec", args, cmd)
