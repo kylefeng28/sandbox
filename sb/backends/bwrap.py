@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import Mapping, Optional, Sequence
 
-from sb import resolve
+from sb import envscrub, resolve
 from sb.backends.base import Backend, BackendError, LaunchContext, rule_id
 from sb.policy import Policy, effective_rules
 
@@ -106,10 +106,8 @@ class BwrapBackend(Backend):
 
         # ---- environment
         a += ["--clearenv"]
-        out_env: dict = {}
-        for k in policy.env.allow:
-            if k in env:
-                out_env[k] = env[k]
+        out_env: dict = envscrub.build_env(
+            env, policy.env.allow, policy.env.allow_secrets)
         out_env.setdefault("PATH", env.get("PATH") if "PATH" in policy.env.allow and env.get("PATH")
                            else _DEFAULT_PATH)
         out_env["HOME"] = home

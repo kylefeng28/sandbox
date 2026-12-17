@@ -56,6 +56,26 @@ def _rebase_cmd(args: argparse.Namespace) -> int:
     return forkrebase.cmd_rebase(args)
 
 
+def _allow_cmd(args: argparse.Namespace) -> int:
+    from sb import overrides
+    return overrides.cmd_allow(args)
+
+
+def _deny_cmd(args: argparse.Namespace) -> int:
+    from sb import overrides
+    return overrides.cmd_deny(args)
+
+
+def _net_cmd(args: argparse.Namespace) -> int:
+    from sb import overrides
+    return overrides.cmd_net(args)
+
+
+def _revoke_cmd(args: argparse.Namespace) -> int:
+    from sb import overrides
+    return overrides.cmd_revoke(args)
+
+
 def _launch_cmd(args: argparse.Namespace) -> int:
     from sb import launch
     return launch.cmd_launch(args)
@@ -213,6 +233,67 @@ def _reset_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _policy_cmd(args: argparse.Namespace) -> int:
+    import json
+    from sb import explain as X, instance, policy as P, templates
+
+    def err(msg):
+        print(f"sb: policy: {msg}", file=sys.stderr)
+        return 2
+
+    if bool(args.name) == bool(args.template):
+        return err("give exactly one of NAME or -t TEMPLATE")
+    ov_file = None
+    try:
+        if args.name:
+            inst = instance.load(args.name)
+            pol = inst.policy()
+            ov_file = inst.overrides_file
+        else:
+            pol = templates.load(args.template)
+    except (instance.InstanceError, P.PolicyError) as e:
+        return err(str(e))
+
+    out: dict = {}
+    text: list = []
+    rc = 0
+    if args.explain is None and not args.check:
+        rules = P.effective_rules(pol)
+        out = {"name": pol.name, "backend": pol.backend, "root": pol.root,
+               "net": pol.net.mode, "env_allow": list(pol.env.allow),
+               "env_set": dict(pol.env.set),
+               "rules": [{"path": r.path, "mode": r.mode, "source": r.source} for r in rules]}
+        text.append(f"policy:  {pol.name}\nbackend: {pol.backend}\nroot:    {pol.root}\n"
+                    f"net:     {pol.net.mode}\n"
+                    f"env allow: {', '.join(pol.env.allow) or '-'}")
+        if pol.env.set:
+            text.append("env set:   " + ", ".join(f"{k}={v}" for k, v in pol.env.set.items()))
+        rows = [[r.mode, r.path, r.source or "-"] for r in rules]
+        text.append(instance._table(rows, ["MODE", "PATH", "SOURCE"]))
+    if args.explain is not None:
+        ex = X.explain(pol, os.path.abspath(os.path.expanduser(args.explain)), overrides=ov_file)
+        out["explain"] = ex.to_dict()
+        text.append(ex.format())
+    if args.check:
+        backend = args.backend or pol.backend
+        try:
+            issues = X.check_backend(pol, backend)
+        except X.ExplainError as e:
+            return err(str(e))
+        out["check"] = {"backend": backend, "issues": [vars(i) for i in issues]}
+        if not issues:
+            text.append(f"check {backend}: ok, all rules can be honored")
+        for i in issues:
+            text.append(f"check {backend}: {i.severity.upper()} [{i.code}] {i.message}")
+        if any(i.severity == "error" for i in issues):
+            rc = 1
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print("\n".join(text))
+    return rc
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sb", description="Semi-sandboxed environments (bwrap/srt + overlayfs).")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
@@ -266,20 +347,31 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--ro", action="store_true")
     g.add_argument("--rw", action="store_true")
     g.add_argument("--overlay", action="store_true")
+    sp.set_defaults(func=_allow_cmd)
 
     sp = add("deny", "deny a path")
     sp.add_argument("name")
     sp.add_argument("path")
+    sp.set_defaults(func=_deny_cmd)
 
     sp = add("net", "set network mode")
     sp.add_argument("name")
     sp.add_argument("mode", choices=["none", "full"])
+    sp.set_defaults(func=_net_cmd)
+
+    sp = add("revoke", "remove a path override")
+    sp.add_argument("name")
+    sp.add_argument("path")
+    sp.set_defaults(func=_revoke_cmd)
 
     sp = add("policy", "show or explain the resolved policy")
-    sp.add_argument("name")
+    sp.add_argument("name", nargs="?")
+    sp.add_argument("-t", "--template", help="inspect a template directly (no instance)")
     sp.add_argument("--explain", metavar="PATH")
     sp.add_argument("--backend", choices=["bwrap", "srt"])
     sp.add_argument("--check", action="store_true")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_policy_cmd)
 
     sp = add("diff", "show overlay changes")
     sp.add_argument("name")

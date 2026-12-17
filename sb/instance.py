@@ -82,7 +82,8 @@ def policy_to_dict(pol: P.Policy) -> dict:
     if pol.rules:
         d["path"] = [{"path": r.path, "mode": r.mode} for r in pol.rules]
     d["net"] = {"mode": pol.net.mode}
-    d["env"] = {"allow": list(pol.env.allow), "set": dict(pol.env.set)}
+    d["env"] = {"allow": list(pol.env.allow), "set": dict(pol.env.set),
+                "allow_secrets": list(pol.env.allow_secrets)}
     lim = {k: v for k, v in dataclasses.asdict(pol.limits).items() if v is not None}
     if lim:
         d["limits"] = lim
@@ -391,6 +392,13 @@ def cmd_status(args) -> int:
           + (f" ({pol.workspace.mode})" if pol.workspace else ""))
     print(f"net:         {pol.net.mode}")
     print(f"rules:       {len(pol.rules)} path rules, {len(inst.overrides().get('path', []))} override(s)")
+    ovp = inst.overrides().get("path", [])
+    if ovp or "net" in inst.overrides():
+        print("overrides:")
+        for e in ovp:
+            print(f"  {e.get('mode', '?'):8} {e.get('path')}")
+        if "net" in inst.overrides():
+            print(f"  net      {inst.overrides()['net'].get('mode')}")
     print(f"created:     {st.get('created', '-')}")
     print(f"last launch: {st.get('last_launch') or 'never'}")
     print(f"policy hash: {inst.policy_hash()[:12]}")

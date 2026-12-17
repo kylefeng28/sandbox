@@ -15,6 +15,7 @@ import sys
 from typing import Mapping, Optional, Sequence
 
 from sb import policy as P
+from sb import seccomp as S
 from sb import templates
 from sb.backends.base import BackendError, LaunchContext
 from sb.backends.bwrap import BwrapBackend
@@ -35,14 +36,17 @@ def ephemeral_policy(pol: P.Policy, net: Optional[str] = None) -> P.Policy:
 
 def build_argv(template: str, cmd: Sequence[str], *, workspace: Optional[str] = None,
                net: Optional[str] = None, env: Optional[Mapping[str, str]] = None,
-               bwrap_bin: str = "bwrap") -> list:
+               bwrap_bin: str = "bwrap", seccomp: bool = False) -> list:
     env = dict(os.environ if env is None else env)
     if workspace is not None:
         workspace = os.path.abspath(os.path.expanduser(workspace))
     pol = templates.load(template, workspace=workspace, home=env.get("HOME"))
     pol = ephemeral_policy(pol, net)
+    # The fd is inheritable, so it survives the os.execvp in run().
+    fd = S.setup(pol)[0] if seccomp else None
     return BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
-                                                 instance_dirs=LaunchContext())
+                                                 instance_dirs=LaunchContext(),
+                                                 seccomp_fd=fd)
 
 
 def run(args) -> int:
@@ -60,7 +64,7 @@ def run(args) -> int:
         return 2
     try:
         argv = build_argv(args.template, cmd, workspace=args.workspace,
-                          net=getattr(args, "net", None))
+                          net=getattr(args, "net", None), seccomp=True)
     except (P.PolicyError, BackendError) as e:
         print(f"sb run: {e}", file=sys.stderr)
         return 2

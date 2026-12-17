@@ -87,6 +87,11 @@ class Extends(unittest.TestCase):
         self.assertEqual(p.env.allow, ("PATH", "HOME", "TERM"))
         self.assertEqual(p.env.set, {"A": "1", "B": "2"})
 
+    def test_env_allow_secrets_union(self):
+        t = {"a": {"env": {"allow_secrets": ["X_TOKEN"]}},
+             "t": {"extends": "a", "env": {"allow_secrets": ["X_TOKEN", "Y_TOKEN"]}}}
+        self.assertEqual(mk(t).env.allow_secrets, ("X_TOKEN", "Y_TOKEN"))
+
     def test_diamond_ok(self):
         t = {"base": {}, "a": {"extends": ["base"]}, "b": {"extends": ["base"]},
              "t": {"extends": ["a", "b"]}}

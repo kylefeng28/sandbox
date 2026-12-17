@@ -63,6 +63,7 @@ class NetPolicy:
 class EnvPolicy:
     allow: tuple[str, ...] = ()
     set: dict = field(default_factory=dict)
+    allow_secrets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,7 @@ class _Layer:
     net: Optional[str] = None
     env_allow: list = field(default_factory=list)
     env_set: dict = field(default_factory=dict)
+    env_allow_secrets: list = field(default_factory=list)
     limits: dict = field(default_factory=dict)
     nested: Optional[bool] = None
     name: str = ""
@@ -185,6 +187,9 @@ class _Layer:
         for a in child.env_allow:
             if a not in self.env_allow:
                 self.env_allow.append(a)
+        for a in child.env_allow_secrets:
+            if a not in self.env_allow_secrets:
+                self.env_allow_secrets.append(a)
         self.env_set.update(child.env_set)
         self.limits.update(child.limits)
 
@@ -254,7 +259,11 @@ def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
         env = data["env"]
         if not isinstance(env, dict):
             raise PolicyError(f"{layer}: [env] must be a table")
-        _check_keys(env, {"allow", "set"}, "[env]", layer)
+        _check_keys(env, {"allow", "set", "allow_secrets"}, "[env]", layer)
+        secrets = env.get("allow_secrets", [])
+        if not isinstance(secrets, list) or not all(isinstance(a, str) for a in secrets):
+            raise PolicyError(f"{layer}: env.allow_secrets must be a list of strings")
+        L.env_allow_secrets = list(secrets)
         allow = env.get("allow", [])
         if not isinstance(allow, list) or not all(isinstance(a, str) for a in allow):
             raise PolicyError(f"{layer}: env.allow must be a list of strings")
@@ -387,7 +396,7 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
         workspace=ws_rule,
         rules=tuple(rules),
         net=NetPolicy(L.net or "none"),
-        env=EnvPolicy(tuple(L.env_allow), env_set),
+        env=EnvPolicy(tuple(L.env_allow), env_set, tuple(L.env_allow_secrets)),
         limits=Limits(**L.limits),
         nested=bool(L.nested),
     )
@@ -443,7 +452,8 @@ def policy_hash(policy: Policy) -> str:
         "rules": sorted([r.path, r.mode] for r in effective_rules(policy)),
         "workspace": [policy.workspace.path, policy.workspace.mode] if policy.workspace else None,
         "net": policy.net.mode,
-        "env": {"allow": sorted(policy.env.allow), "set": dict(sorted(policy.env.set.items()))},
+        "env": {"allow": sorted(policy.env.allow), "set": dict(sorted(policy.env.set.items())),
+                "allow_secrets": sorted(policy.env.allow_secrets)},
         "limits": dataclasses.asdict(policy.limits),
         "nested": policy.nested,
     }

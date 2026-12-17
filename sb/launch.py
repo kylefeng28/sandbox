@@ -38,6 +38,7 @@ from typing import Optional, Sequence
 
 from sb import instance as I
 from sb import policy as P
+from sb import seccomp as S
 from sb.backends.base import BackendError, LaunchContext, rule_id
 from sb.backends.bwrap import BwrapBackend
 
@@ -108,7 +109,8 @@ def bwrap_version(bwrap_bin: str = "bwrap") -> Optional[str]:
 
 # ------------------------------------------------------------------- launch
 
-def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bwrap"):
+def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bwrap",
+            seccomp_fd: Optional[int] = None):
     """Create overlay dirs and return ``(argv, policy, overlay_rules)``."""
     env = dict(os.environ if env is None else env)
     pol = inst.policy()
@@ -128,7 +130,7 @@ def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bw
         scratch = str(inst.home_dir)
     ctx = LaunchContext(overlays=overlays, scratch_home=scratch)
     argv = BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
-                                                 instance_dirs=ctx)
+                                                 instance_dirs=ctx, seccomp_fd=seccomp_fd)
     return argv, pol, orules
 
 
@@ -143,7 +145,13 @@ def _wait(proc: subprocess.Popen) -> int:
 def run_instance(name: str, cmd: Sequence[str], env=None) -> int:
     """Run ``cmd`` in instance ``name``; returns the exit code."""
     inst = I.load(name)
-    argv, pol, orules = prepare(inst, cmd, env)
+    sfd, popen_kw = S.setup(inst.policy())
+    try:
+        argv, pol, orules = prepare(inst, cmd, env, seccomp_fd=sfd)
+    except BaseException:
+        if sfd is not None:
+            os.close(sfd)
+        raise
     bin_ = argv[0]
     if shutil.which(bin_) is None:
         raise BackendError(f"{bin_} not found in PATH")
@@ -154,9 +162,12 @@ def run_instance(name: str, cmd: Sequence[str], env=None) -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     try:
-        proc = subprocess.Popen(argv)
+        proc = subprocess.Popen(argv, **popen_kw)
     except OSError as e:
         raise BackendError(f"cannot run {bin_}: {e}") from None
+    finally:
+        if sfd is not None:
+            os.close(sfd)
     rc = _wait(proc)
     _update_snapshots(inst, orules)
     if rc < 0:
