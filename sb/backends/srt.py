@@ -116,6 +116,12 @@ class SrtBackend(Backend):
     def _settings(self, policy: Policy, env: Mapping[str, str]) -> dict:
         """Pure IR -> srt settings dict. Raises BackendError for unmappable rules."""
         host_path = env.get("PATH", "")
+        remapped = [r for r in ([policy.workspace] if policy.workspace else []) + list(policy.rules)
+                    if r.remapped]
+        if remapped:   # fail closed: srt allows/denies host paths, it cannot remap
+            raise BackendError(
+                "srt cannot remap paths (source != sandbox path); use the bwrap backend. "
+                "Offending rules: " + ", ".join(f"{r.src} -> {r.path}" for r in remapped))
         concrete: list = []   # (path, mode, is_glob) in effective (shallow->deep) order
         for r in effective_rules(policy):
             if r.path == "@PATH":

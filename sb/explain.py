@@ -24,6 +24,7 @@ BACKEND_CAPS: dict = {
         "net": {"none", "full"},
         "seccomp": True,
         "rlimits": True,
+        "path_remap": True,    # PathRule.src != path (bind mounts)
     },
     "srt": {
         "modes": {"ro", "rw", "deny"},
@@ -34,6 +35,7 @@ BACKEND_CAPS: dict = {
         "seccomp": False,
         "rlimits": False,
         "nested": False,
+        "path_remap": False,   # srt allows/denies host paths; it cannot mount elsewhere
     },
 }
 
@@ -72,6 +74,9 @@ class Explanation:
     hidden: bool = True
     visibility: str = ""
     root: str = "allowlist"
+    unset_notes: list = field(default_factory=list)   # [str] unset provenance for this path
+    host_path: Optional[str] = None   # host path backing `path` when it is remapped
+    host_rule: Optional[dict] = None  # the mount rule that remaps it
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -79,6 +84,9 @@ class Explanation:
 
     def format(self) -> str:
         out = [f"path:        {self.path}"]
+        if self.host_path:
+            hr = self.host_rule or {}
+            out.append(f"host path:   {self.host_path}  (bind mount {hr.get('src')} -> {hr.get('path')})")
         if self.is_symlink:
             out.append(f"resolves to: {self.real_path}  (symlink)")
         if self.winner:
@@ -94,6 +102,8 @@ class Explanation:
         elif self.is_symlink:
             out.append("real path:   no rule matches the resolved path")
         out.append(f"in sandbox:  {self.visibility}")
+        for n in self.unset_notes:
+            out.append(f"unset:       {n}")
         if self.losers:
             out.append("also matched (lost):")
             for l in self.losers:
@@ -104,7 +114,7 @@ class Explanation:
 # ------------------------------------------------------------------ helpers
 
 def _rule_dict(r: P.PathRule) -> dict:
-    return {"path": r.path, "mode": r.mode, "source": r.source}
+    return {"path": r.path, "mode": r.mode, "source": r.source, "src": r.src}
 
 
 def _provenance(rule: P.PathRule, overrides) -> str:
@@ -157,15 +167,16 @@ def _base_visibility(policy: P.Policy, path: str) -> tuple:
     return False, "absent (allowlist root: not mounted)"
 
 
-def _visibility(policy: P.Policy, path: str, winner: Optional[P.PathRule]) -> tuple:
-    """(exists, hidden, description)."""
+def _visibility(policy: P.Policy, path: str, winner: Optional[P.PathRule],
+                host: Optional[str] = None) -> tuple:
+    """(exists, hidden, description). ``host``: host path backing ``path``."""
     if winner is None:
         ex, d = _base_visibility(policy, path)
         return ex, not ex, d
     m = winner.mode
     if m == "deny":
         return False, True, "hidden (deny: masked; appears nonexistent)"
-    on_host = os.path.lexists(path)
+    on_host = os.path.lexists(host or path)
     if m == "ro":
         d = "visible read-only"
     elif m == "rw":
@@ -179,6 +190,34 @@ def _visibility(policy: P.Policy, path: str, winner: Optional[P.PathRule]) -> tu
             return False, False, d + " - but does not exist on the host, so nothing is mounted"
         return False, False, d + " - does not exist on the host (may be created in the sandbox)"
     return True, False, d
+
+
+# ------------------------------------------------------------------ unset
+
+def _layer_label(layer: str) -> str:
+    return "override file" if layer == "<overrides>" else f"template {layer}"
+
+
+def describe_unset(u: "P.UnsetRecord", policy: P.Policy) -> str:
+    """One line: who unset what, which rules went away, whether it came back."""
+    s = f"{u.path}{' (recursive)' if u.recursive else ''} unset by {_layer_label(u.layer)}"
+    if u.removed_sources:
+        srcs = ", ".join(dict.fromkeys(x or "<unknown>" for x in u.removed_sources))
+        s += f" (removed rule from {srcs})"
+    else:
+        s += " (matched no rule)"
+    again = [r for r in P._all_rules(policy) if r.path == u.path]
+    if again:
+        s += f"; re-added later by {', '.join(dict.fromkeys(r.source or '<unknown>' for r in again))}"
+    return s
+
+
+def _unset_notes(policy: P.Policy, path: str) -> list:
+    notes = []
+    for u in policy.unsets:
+        if path == u.path or (u.recursive and P._rule_matches(u.path, path)):
+            notes.append(describe_unset(u, policy))
+    return notes
 
 
 # ------------------------------------------------------------------ explain
@@ -200,7 +239,7 @@ def explain(policy: P.Policy, path: Union[str, os.PathLike], *,
     losers: list = []
     seen_winner = False
     for r in matches:
-        if dec and r is dec.rule and not seen_winner:
+        if dec and r == dec.rule and not seen_winner:   # == : projected rules are rebuilt per call
             seen_winner = True
             continue
         if dec:
@@ -220,7 +259,13 @@ def explain(policy: P.Policy, path: Union[str, os.PathLike], *,
     else:
         reason, source = "", ""
 
-    is_link = real != p
+    hp = P.host_path_of(policy, p)
+    remapped = hp is not None and hp[0] != p
+    host_path = hp[0] if remapped else None
+    # Symlink resolution below is done on host paths; for a remapped sandbox
+    # path the sandbox path itself is not a host path, so it is skipped
+    # (the source's own links are resolved by the backend).
+    is_link = real != p and not remapped
     real_win = None
     vis_path, vis_rule = p, winner
     if is_link:
@@ -228,14 +273,25 @@ def explain(policy: P.Policy, path: Union[str, os.PathLike], *,
         real_win = _rule_dict(rd.rule) if rd else None
         # the backend mounts the resolved target, so it governs visibility
         vis_path, vis_rule = real, (rd.rule if rd else winner)
-    exists, hidden, desc = _visibility(policy, vis_path, vis_rule)
+    exists, hidden, desc = _visibility(policy, vis_path, vis_rule, host_path)
     if is_link:
         desc += f"  [resolved via symlink to {real}]"
     return Explanation(
-        path=p, real_path=real, is_symlink=is_link,
+        path=p, real_path=real if not remapped else (host_path or p), is_symlink=is_link,
+        host_path=host_path, host_rule=_rule_dict(hp[1]) if remapped else None,
         winner=_rule_dict(winner) if winner else None,
         source=source, reason=reason, losers=losers, real_winner=real_win,
-        exists_in_sandbox=exists, hidden=hidden, visibility=desc, root=policy.root)
+        exists_in_sandbox=exists, hidden=hidden, visibility=desc, root=policy.root,
+        unset_notes=_unset_notes(policy, p))
+
+
+def explain_host(policy: P.Policy, host_path: Union[str, os.PathLike], *,
+                 overrides: Union[str, os.PathLike, dict, None] = None) -> list:
+    """Explanations for every SANDBOX location that exposes the HOST path
+    (``sb policy --explain HOST --host-path``). Empty when nothing mounts it."""
+    hp = os.path.normpath(os.path.abspath(str(host_path)))
+    return [explain(policy, sp, overrides=overrides)
+            for sp in dict.fromkeys(sp for sp, _d in P.decide_host(policy, hp))]
 
 
 # ------------------------------------------------------------ backend check
@@ -260,6 +316,13 @@ def check_backend(policy: P.Policy, backend_name: str) -> list:
             issues.append(Issue("error", "overlay",
                                 f"{name} cannot honor mode {r.mode!r} for {r.path}{hint}",
                                 f"{r.mode} {r.path}"))
+    if not caps.get("path_remap", False):
+        for r in P.effective_rules(policy):
+            if r.remapped:
+                issues.append(Issue("error", "path_remap",
+                                    f"{name} cannot remap paths: {r.src} -> {r.path} "
+                                    "(use the bwrap backend, or mount at the original path)",
+                                    f"{r.mode} {r.path}"))
     if policy.root not in caps["roots"]:
         issues.append(Issue("error", "root",
                             f"{name} cannot build a {policy.root!r} root; "

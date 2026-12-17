@@ -19,9 +19,13 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Union
+from typing import Callable, Iterable, NamedTuple, Optional, Union
 
 MODES = ("ro", "rw", "overlay", "tmp-overlay", "deny")
+# Loader-only pseudo-mode: removes inherited rules; never a PathRule mode and
+# never seen by backends.
+UNSET = "unset"
+LOADER_MODES = MODES + (UNSET,)
 BACKENDS = ("bwrap", "srt", "auto")
 ROOTS = ("allowlist", "permissive")
 NET_MODES = ("none", "full")
@@ -42,10 +46,104 @@ class PathRule:
     path: str
     mode: str
     source: str = ""  # provenance: template/layer name (not part of the hash)
+    # Bind-mount source (M6.2): absolute HOST path exposed at the SANDBOX path
+    # ``path``. ``None`` means identity (host path == ``path``). NOTE the
+    # attribute is ``src`` because ``source`` is the (older) provenance field;
+    # the TOML key is ``source``. Always construct with keyword arguments.
+    src: Optional[str] = None
 
     def __post_init__(self):
         if self.mode not in MODES:
             raise PolicyError(_bad("mode", self.mode, MODES))
+        if self.src is not None:
+            _check_src(self)
+
+    @property
+    def host_path(self) -> str:
+        """The host path this rule refers to (``src`` or, if identity, ``path``)."""
+        return self.src if self.src else self.path
+
+    @property
+    def remapped(self) -> bool:
+        return bool(self.src) and self.src != self.path
+
+
+_NO_REMAP_DST = ("/proc", "/dev", "/sys")
+
+
+def parse_workspace_arg(spec: str) -> tuple:
+    """``--workspace SRC[:DST]`` -> ``(sandbox_path, host_source_or_None)``,
+    both absolute and ``~``-expanded. ``SRC`` alone keeps today's meaning
+    (``DST == SRC``, relative paths resolved against the cwd)."""
+    src, dst = parse_bind(spec, allow_relative_src=True)
+    s = os.path.abspath(os.path.expanduser(src))
+    if dst is None:
+        return s, None
+    return os.path.abspath(os.path.expanduser(dst)), s
+
+
+def _check_src(r: "PathRule") -> None:
+    """Validation of ``PathRule.src`` (``src == path`` is normalized to identity
+    by the loader; here only reject nonsense)."""
+    # (tokens such as ~ / $HOME may still be unexpanded here; the loader checks
+    # absoluteness after expansion)
+    if not isinstance(r.src, str) or not r.src:
+        raise PolicyError(f"rule {r.path!r}: source must be a non-empty string")
+    if r.mode == "deny":
+        raise PolicyError(f"rule {r.path!r}: a deny rule cannot have a source "
+                          "(deny paths are host paths and are projected automatically)")
+    if r.path.startswith("@") or _is_glob(r.path) or _is_glob(r.src):
+        raise PolicyError(f"rule {r.path!r}: source cannot be combined with a glob or @token")
+    if r.src != r.path and r.path.startswith("/"):
+        for bad in _NO_REMAP_DST:
+            if r.path == bad or r.path.startswith(bad + "/"):
+                raise PolicyError(f"rule {r.path!r}: cannot mount a source under {bad}")
+        if r.path == "/":
+            raise PolicyError("cannot mount a source at '/'")
+
+
+def parse_bind(spec: str, *, allow_relative_src: bool = False) -> tuple:
+    """Split ``SRC[:DST]`` into ``(src, dst_or_None)``.
+
+    The separator is the first unescaped ``:`` whose right-hand side starts
+    with ``/`` or ``~`` (so ``/a:b/c:/d`` is src ``/a:b/c``, dst ``/d``); a
+    literal colon can also be written ``\\:``. Several candidate separators are
+    ambiguous and rejected. Both sides must be absolute or start with ``~``
+    (``allow_relative_src`` additionally lets SRC be relative, for
+    ``--workspace``). With no separator the result is ``(spec, None)``.
+    """
+    if not isinstance(spec, str) or not spec:
+        raise PolicyError("empty path")
+    # tokenise: positions of unescaped colons; unescape \:
+    chars, cuts, i = [], [], 0
+    while i < len(spec):
+        c = spec[i]
+        if c == "\\" and spec[i + 1:i + 2] == ":":
+            chars.append(":")
+            i += 2
+            continue
+        if c == ":":
+            cuts.append(len(chars))
+        chars.append(c)
+        i += 1
+    text = "".join(chars)
+    cand = [k for k in cuts if text[k + 1:k + 2] in ("/", "~")]
+    if len(cand) > 1:
+        raise PolicyError(f"ambiguous SRC:DST {spec!r}: more than one ':' is followed by a path; "
+                          "escape literal colons as '\\:'")
+    if not cand:
+        return text, None
+    k = cand[0]
+    src, dst = text[:k], text[k + 1:]
+    if not src or not dst:
+        raise PolicyError(f"invalid SRC:DST {spec!r}")
+    for what, v in (("source", src), ("destination", dst)):
+        if v == "~" or v.startswith(("~/", "/")):
+            continue
+        if what == "source" and allow_relative_src:
+            continue
+        raise PolicyError(f"{what} {v!r} must be absolute or start with ~ (in {spec!r})")
+    return src, dst
 
 
 @dataclass(frozen=True)
@@ -73,6 +171,22 @@ class Limits:
     timeout: Optional[str] = None
 
 
+class UnsetRecord(NamedTuple):
+    """Provenance of a ``mode = "unset"`` entry (not part of the policy hash)."""
+    path: str
+    layer: str
+    removed_sources: tuple = ()   # sources of the rules it removed (may repeat)
+    recursive: bool = False
+
+
+@dataclass(frozen=True)
+class _Unset:
+    """Pending ``unset`` entry inside a merged layer (loader-internal)."""
+    path: str
+    layer: str
+    recursive: bool = False
+
+
 @dataclass(frozen=True)
 class Policy:
     name: str = ""
@@ -84,6 +198,7 @@ class Policy:
     env: EnvPolicy = field(default_factory=EnvPolicy)
     limits: Limits = field(default_factory=Limits)
     nested: bool = False
+    unsets: tuple = ()   # tuple[UnsetRecord]; provenance only, never hashed
 
 
 @dataclass(frozen=True)
@@ -223,11 +338,16 @@ def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
         ws = data["workspace"]
         if not isinstance(ws, dict):
             raise PolicyError(f"{layer}: [workspace] must be a table")
-        _check_keys(ws, {"path", "mode"}, "[workspace]", layer)
+        _check_keys(ws, {"path", "mode", "source"}, "[workspace]", layer)
         mode = ws.get("mode", "rw")
         if mode not in MODES:
             raise PolicyError(f"{layer}: [workspace] " + _bad("mode", mode, MODES))
-        L.workspace = PathRule(ws.get("path", "$CWD"), mode, layer)
+        if "source" in ws and not isinstance(ws["source"], str):
+            raise PolicyError(f"{layer}: [workspace] 'source' must be a string")
+        try:
+            L.workspace = PathRule(ws.get("path", "$CWD"), mode, layer, src=ws.get("source"))
+        except PolicyError as e:
+            raise PolicyError(f"{layer}: [workspace] {e}") from None
 
     paths = data.get("path", [])
     if not isinstance(paths, list):
@@ -235,14 +355,29 @@ def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
     for i, p in enumerate(paths):
         if not isinstance(p, dict):
             raise PolicyError(f"{layer}: path[{i}] must be a table")
-        _check_keys(p, {"path", "mode"}, f"[[path]] #{i + 1}", layer)
+        _check_keys(p, {"path", "mode", "recursive", "source"}, f"[[path]] #{i + 1}", layer)
+        if "source" in p and not isinstance(p["source"], str):
+            raise PolicyError(f"{layer}: [[path]] #{i + 1} 'source' must be a string")
+        if "source" in p and p.get("mode") == UNSET:
+            raise PolicyError(f"{layer}: [[path]] #{i + 1} an 'unset' entry cannot have a 'source'")
         if "path" not in p or "mode" not in p:
             raise PolicyError(f"{layer}: [[path]] #{i + 1} needs both 'path' and 'mode'")
         if not isinstance(p["path"], str):
             raise PolicyError(f"{layer}: [[path]] #{i + 1} 'path' must be a string")
-        if p["mode"] not in MODES:
-            raise PolicyError(f"{layer}: [[path]] #{i + 1} " + _bad("mode", p["mode"], MODES))
-        L.rules.append(PathRule(p["path"], p["mode"], layer))
+        if p["mode"] not in LOADER_MODES:
+            raise PolicyError(f"{layer}: [[path]] #{i + 1} " + _bad("mode", p["mode"], LOADER_MODES))
+        if "recursive" in p:
+            if p["mode"] != UNSET:
+                raise PolicyError(f"{layer}: [[path]] #{i + 1} 'recursive' only applies to mode = \"unset\"")
+            if not isinstance(p["recursive"], bool):
+                raise PolicyError(f"{layer}: [[path]] #{i + 1} 'recursive' must be a boolean")
+        if p["mode"] == UNSET:
+            L.rules.append(_Unset(p["path"], layer, bool(p.get("recursive", False))))
+        else:
+            try:
+                L.rules.append(PathRule(p["path"], p["mode"], layer, src=p.get("source")))
+            except PolicyError as e:
+                raise PolicyError(f"{layer}: [[path]] #{i + 1} {e}") from None
 
     if "net" in data:
         net = data["net"]
@@ -334,6 +469,7 @@ def _norm(path: str) -> str:
 def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
                 home: Optional[str] = None, cwd: Optional[str] = None,
                 workspace: Optional[str] = None,
+                workspace_source: Optional[str] = None,
                 expand_path_token: Optional[Callable[[str], list]] = None) -> Policy:
     """Load, merge and expand a policy.
 
@@ -342,7 +478,9 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
     ``lookup(name) -> dict`` fetches a template (raise KeyError/FileNotFoundError
     when missing). ``expand_path_token(token) -> [paths]`` expands tokens like
     ``@PATH``; without it such tokens stay in the rules for the resolver.
-    ``workspace`` overrides the workspace path (the mode is kept).
+    ``workspace`` overrides the workspace (sandbox) path (the mode is kept);
+    ``workspace_source`` is then the host directory mounted there (default:
+    the same path).
     """
     home = home or os.path.expanduser("~")
     cwd = cwd or os.getcwd()
@@ -369,23 +507,61 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
     L = _resolve(name, data, lookup, ())
 
     ws_rule = L.workspace
+    if workspace is None and workspace_source is not None:
+        raise PolicyError("workspace_source given without workspace")
     if workspace is not None:
-        ws_rule = PathRule(workspace, ws_rule.mode if ws_rule else "rw", "<cli>")
+        ws_rule = PathRule(workspace, ws_rule.mode if ws_rule else "rw", "<cli>",
+                           src=workspace_source)
+    ws_src = None
     if ws_rule is not None:
         wp = _expand_tokens(ws_rule.path, home, cwd, cwd, f"workspace ({ws_rule.source})")
         if not wp.startswith("/"):
             wp = os.path.join(cwd, wp)
         ws_rule = dataclasses.replace(ws_rule, path=_norm(wp))
+        if ws_rule.src is not None:
+            sp_ = _expand_tokens(ws_rule.src, home, cwd, cwd, f"workspace source ({ws_rule.source})")
+            if not sp_.startswith("/"):
+                sp_ = os.path.join(cwd, sp_)
+            ws_src = _norm(sp_)
+        ws_rule = _with_src(ws_rule, ws_rule.path, ws_src)
     ws_path = ws_rule.path if ws_rule else cwd
+    ws_host = ws_rule.host_path if ws_rule else cwd   # $WORKSPACE inside a `source`
 
-    rules: list[PathRule] = []
+    # entries: (literal path after token expansion, rule); `unset` entries
+    # are applied in order against what has accumulated so far.
+    acc: list[tuple[str, PathRule]] = []
+    unsets: list[UnsetRecord] = []
     for r in L.rules:
+        if isinstance(r, _Unset):
+            u = _norm(_expand_tokens(r.path, home, cwd, ws_path, f"unset from {r.layer}"))
+            if r.path.strip() in ("$CWD", "$WORKSPACE") or (
+                    ws_rule is not None and u == ws_rule.path):
+                raise PolicyError(f"{r.layer}: cannot unset the workspace path {u!r}; "
+                                  "change it with [workspace] instead")
+            keep, removed = [], []
+            for lit, x in acc:
+                if _unset_hits(u, lit, x.path, r.recursive):
+                    removed.append(x.source)
+                else:
+                    keep.append((lit, x))
+            acc = keep
+            unsets.append(UnsetRecord(u, r.layer, tuple(removed), r.recursive))
+            continue
         p = _expand_tokens(r.path, home, cwd, ws_path, f"rule from {r.source}")
+        lit = _norm(p)
+        rsrc = None
+        if r.src is not None:
+            sx = _expand_tokens(r.src, home, cwd, ws_host, f"source of rule from {r.source}")
+            if not sx.startswith("/"):
+                raise PolicyError(f"rule from {r.source}: source {r.src!r} is not absolute "
+                                  "(use ~, $HOME, $WORKSPACE or $CWD)")
+            rsrc = _norm(sx)
         if p.startswith("@") and expand_path_token is not None:
             for ep in expand_path_token(p):
-                rules.append(dataclasses.replace(r, path=_norm(ep)))
+                acc.append((lit, dataclasses.replace(r, path=_norm(ep))))
         else:
-            rules.append(dataclasses.replace(r, path=_norm(p)))
+            acc.append((lit, _with_src(r, lit, rsrc)))
+    rules = [x for _, x in acc]
 
     env_set = {k: _expand_tokens(v, home, cwd, ws_path, f"env.set.{k}") if "$" in v or v.startswith("~") else v
                for k, v in L.env_set.items()}
@@ -399,16 +575,135 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
         env=EnvPolicy(tuple(L.env_allow), env_set, tuple(L.env_allow_secrets)),
         limits=Limits(**L.limits),
         nested=bool(L.nested),
+        unsets=tuple(unsets),
     )
+
+
+def _unset_hits(u: str, literal: str, final: str, recursive: bool) -> bool:
+    """Does an unset of ``u`` drop a rule (``literal`` pre-@PATH-expansion
+    string, ``final`` resolved path)? Exact string match; with ``recursive``
+    also plain (non-glob, non-token) rules located beneath ``u``."""
+    if u in (literal, final):
+        return True
+    if recursive and not u.startswith(("@", "**")) and not _is_glob(u):
+        base = u.rstrip("/") + "/"
+        return (not final.startswith(("@", "**")) and not _is_glob(final)
+                and final.startswith(base))
+    return False
 
 
 # --------------------------------------------------------------- precedence
 
-def _all_rules(policy: Policy) -> list[PathRule]:
+def _with_src(rule: PathRule, path: str, src: Optional[str]) -> PathRule:
+    """``rule`` at ``path`` with an expanded source (``src == path`` -> identity)."""
+    return dataclasses.replace(rule, path=path, src=None if src in (None, path) else src)
+
+
+def _base_rules(policy: Policy) -> list[PathRule]:
     out = list(policy.rules)
     if policy.workspace is not None:
         out.append(policy.workspace)
     return out
+
+
+def _under(p: str, base: str) -> bool:
+    return p == base or base == "/" or p.startswith(base.rstrip("/") + "/")
+
+
+def _forms(p: str) -> list:
+    """Textual and symlink-resolved forms of a host path (deduped)."""
+    out = [p]
+    try:
+        rp = os.path.realpath(p)
+    except (OSError, ValueError):
+        rp = p
+    if rp != p:
+        out.append(rp)
+    return out
+
+
+def _rels(host: str, base: str) -> list:
+    """Relative suffixes (``""`` = same path) of ``host`` below ``base``,
+    over all textual/resolved forms of both."""
+    out = []
+    for h in _forms(host):
+        for b in _forms(base):
+            if _under(h, b):
+                rel = h[len(b.rstrip("/")):] if b != "/" else h
+                if rel not in out:
+                    out.append(rel)
+    return out
+
+
+def _join(dest: str, rel: str) -> str:
+    return dest.rstrip("/") + rel if dest != "/" else rel or "/"
+
+
+def _projected(rules: list) -> list:
+    """Deny rules at SANDBOX paths that mirror host-path denies onto every
+    remapped mount (deny projection).
+
+    For a mount with source S at D and a (non-glob) deny P:
+
+    * P under or equal to S  -> deny at D + (P - S)  (P == S masks the mount);
+    * S strictly under P     -> nothing: the deeper (narrower) explicit rule
+      beats the shallower deny, exactly like an identity rule nested in a deny;
+    * unrelated              -> nothing.
+
+    Glob denies are expanded against the sources by the backend (they need
+    the file system) via :func:`project_host_path`.
+    """
+    mounts = [r for r in rules if r.remapped and r.mode != "deny"]
+    if not mounts:
+        return []
+    out, seen = [], set()
+    for m in mounts:
+        for d in rules:
+            if d.mode != "deny" or d.path.startswith("@") or _is_glob(d.path):
+                continue
+            for rel in _rels(d.path, m.src):
+                dest = _join(m.path, rel)
+                if dest in seen:
+                    continue
+                seen.add(dest)
+                out.append(PathRule(path=dest, mode="deny",
+                                    source=f"projected from deny {d.path} via {m.path}"
+                                           f" (source {m.src})"))
+    return out
+
+
+def _all_rules(policy: Policy) -> list[PathRule]:
+    """Base rules + the workspace + denies projected onto remapped mounts."""
+    base = _base_rules(policy)
+    return base + _projected(base)
+
+
+def project_host_path(policy: Policy, host_path: str) -> list:
+    """``[(sandbox_path, mount_rule)]``: every sandbox location where
+    ``host_path`` is exposed through a mount (identity rules map a path to
+    itself). Deny rules and globs/@tokens are not mounts and are skipped."""
+    out = []
+    for r in _base_rules(policy):
+        if r.mode == "deny" or r.path.startswith("@") or _is_glob(r.path):
+            continue
+        for rel in _rels(host_path, r.host_path):
+            out.append((_join(r.path, rel), r))
+    return out
+
+
+def host_path_of(policy: Policy, sandbox_path: str) -> Optional[tuple]:
+    """Map a sandbox path to ``(host_path, mount_rule)`` through the deepest
+    mount covering it; ``None`` if no mount rule covers it."""
+    best = None
+    for r in _base_rules(policy):
+        if r.mode == "deny" or r.path.startswith("@") or _is_glob(r.path):
+            continue
+        if _under(sandbox_path, r.path) and (best is None or _depth(r.path) >= _depth(best.path)):
+            best = r
+    if best is None:
+        return None
+    rel = sandbox_path[len(best.path.rstrip("/")):] if best.path != "/" else sandbox_path
+    return _join(best.host_path, rel), best
 
 
 def _key(rule: PathRule) -> tuple:
@@ -420,7 +715,9 @@ def effective_rules(policy: Policy) -> list[PathRule]:
 
     Emit mounts in this order: later (deeper) mounts shadow earlier ones.
     Among identical paths only the tie-break winner (deny > overlay/tmp-overlay
-    > ro > rw; later layer wins a remaining tie) survives.
+    > ro > rw; later layer wins a remaining tie) survives. Rules are keyed by
+    SANDBOX path; denies projected onto remapped mounts are included (their
+    ``source`` provenance says ``projected from deny ...``).
     """
     best: dict[str, PathRule] = {}
     for r in _all_rules(policy):
@@ -444,13 +741,31 @@ def decide(policy: Policy, path: Union[str, os.PathLike]) -> Optional[Decision]:
     return Decision(winner, winner.source) if winner else None
 
 
+def decide_host(policy: Policy, host_path: Union[str, os.PathLike]) -> list:
+    """Where is ``host_path`` visible? ``[(sandbox_path, Decision | None)]``,
+    one entry per exposing mount, with the winning rule at that sandbox
+    location (a deny wins where a host-path deny was projected)."""
+    hp = os.path.normpath(str(host_path))
+    out, seen = [], set()
+    for sp, _m in project_host_path(policy, hp):
+        if sp not in seen:
+            seen.add(sp)
+            out.append((sp, decide(policy, sp)))
+    return out
+
+
 def policy_hash(policy: Policy) -> str:
-    """Stable sha256 over the semantic content (ignores name/provenance/order)."""
+    """Stable sha256 over the semantic content (ignores name/provenance/order).
+    ``src`` is part of a rule only when remapped, so identity policies hash as
+    before."""
+    def row(r):
+        return [r.path, r.mode] + ([r.src] if r.remapped else [])
+
     doc = {
         "backend": policy.backend,
         "root": policy.root,
-        "rules": sorted([r.path, r.mode] for r in effective_rules(policy)),
-        "workspace": [policy.workspace.path, policy.workspace.mode] if policy.workspace else None,
+        "rules": sorted(row(r) for r in effective_rules(policy)),
+        "workspace": row(policy.workspace) if policy.workspace else None,
         "net": policy.net.mode,
         "env": {"allow": sorted(policy.env.allow), "set": dict(sorted(policy.env.set.items())),
                 "allow_secrets": sorted(policy.env.allow_secrets)},

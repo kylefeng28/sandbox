@@ -38,15 +38,42 @@ def _save(inst, ov: dict) -> None:
     I._atomic_write(inst.overrides_file, tomlw.dumps(ov))
 
 
-def set_path(inst, path: str, mode: str) -> str:
-    """Add/replace the override for ``path``; returns the normalized path."""
+def set_path(inst, path: str, mode: str, source: "str | None" = None) -> str:
+    """Add/replace the override for ``path`` (the SANDBOX path); returns the
+    normalized path. ``source``: host path to bind-mount there (``SRC:DST``)."""
     if mode not in P.MODES:
         raise I.InstanceError(f"invalid mode {mode!r} (expected one of {P.MODES})")
     p = normalize_path(path)
+    entry = {"path": p, "mode": mode}
+    if source is not None:
+        if mode == "deny":
+            raise I.InstanceError("a deny rule cannot have a source")
+        s = normalize_path(source)
+        if s != p:
+            entry["source"] = s
     ov = _load(inst)
-    ov["path"] = [e for e in ov.get("path", []) if not _same(e, p)] + [{"path": p, "mode": mode}]
+    if source is None and mode != "deny":
+        # re-allowing a mounted destination without SRC keeps its source
+        prev = next((e for e in ov.get("path", []) if _same(e, p) and e.get("source")), None)
+        if prev is not None:
+            entry["source"] = prev["source"]
+    ov["path"] = [e for e in ov.get("path", []) if not _same(e, p)] + [entry]
     _save(inst, ov)
     inst.policy()  # validate the result
+    return p
+
+
+def set_unset(inst, path: str, recursive: bool = False) -> str:
+    """Add/replace an ``unset`` override for ``path`` (drops the inherited
+    rule with that exact path, and with ``recursive`` those beneath it)."""
+    p = normalize_path(path)
+    ov = _load(inst)
+    entry = {"path": p, "mode": P.UNSET}
+    if recursive:
+        entry["recursive"] = True
+    ov["path"] = [e for e in ov.get("path", []) if not _same(e, p)] + [entry]
+    _save(inst, ov)
+    inst.policy()  # validate the result (e.g. refuses the workspace path)
     return p
 
 
@@ -109,8 +136,12 @@ def cmd_allow(args) -> int:
     mode = "rw" if args.rw else "overlay" if args.overlay else "ro"
 
     def fn(inst):
-        p = set_path(inst, args.path, mode)
-        return f"allowed {p} ({mode})"
+        src, dst = P.parse_bind(args.path)   # PATH or SRC:DST
+        if dst is None:
+            return f"allowed {set_path(inst, src, mode)} ({mode})"
+        s = normalize_path(src)
+        p = set_path(inst, dst, mode, source=s)
+        return f"allowed {p} ({mode})" + (f" <- {s}" if s != p else "")
     return _run("allow", args, fn)
 
 
@@ -119,6 +150,29 @@ def cmd_deny(args) -> int:
         p = set_path(inst, args.path, "deny")
         return f"denied {p}"
     return _run("deny", args, fn)
+
+
+def cmd_unset(args) -> int:
+    rec = bool(getattr(args, "recursive", False))
+
+    def fn(inst):
+        before = inst.policy()
+        p = normalize_path(args.path)
+        denied = [r for r in before.rules if P._unset_hits(p, r.path, r.path, rec) and r.mode == "deny"]
+        try:
+            set_unset(inst, p, rec)
+        except (I.InstanceError, P.PolicyError):
+            # do not leave a rejected entry behind
+            revoke_path(inst, p)
+            raise
+        for r in denied:
+            print(f"sb: note: removed deny rule {r.path} [{r.source or '-'}]; this widens access",
+                  file=sys.stderr)
+        n = len(before.rules) - len(inst.policy().rules)
+        return (f"unset {p}{' (recursive)' if rec else ''}: "
+                f"removed {n} rule{'s' if n != 1 else ''}" if n else
+                f"unset {p}{' (recursive)' if rec else ''}: no matching rule (recorded)")
+    return _run("unset", args, fn)
 
 
 def cmd_net(args) -> int:

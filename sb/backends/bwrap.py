@@ -11,7 +11,7 @@ from typing import Mapping, Optional, Sequence
 
 from sb import envscrub, resolve
 from sb.backends.base import Backend, BackendError, LaunchContext, rule_id
-from sb.policy import Policy, effective_rules
+from sb.policy import Policy, effective_rules, host_path_of, project_host_path
 
 # System dirs of the allowlist root. Symlinks on the host are recreated as
 # symlinks, real dirs are ro-bound.
@@ -88,9 +88,9 @@ class BwrapBackend(Backend):
 
         # ---- path rules, shallow -> deep (symlinked rules already replaced
         # by their real targets)
-        for path, mode in items:
+        for path, mode, src in items:
             self._emit_rule(a, path, mode, policy, ctx, emitted,
-                            rid_path=origin.get(path, path))
+                            rid_path=origin.get(path, path), src=src)
 
         # ---- recreate symlinked rule paths (after all mounts so nothing
         # shadows them). Skipped when an ancestor mount already shows the
@@ -119,24 +119,30 @@ class BwrapBackend(Backend):
         if seccomp_fd is not None:
             a += ["--seccomp", str(int(seccomp_fd))]
 
+        # chdir uses the SANDBOX path; existence is checked on the host source
         ws = policy.workspace.path if policy.workspace else None
-        a += ["--chdir", ws if ws and os.path.isdir(ws) else home]
+        ws_host = policy.workspace.host_path if policy.workspace else None
+        a += ["--chdir", ws if ws and os.path.isdir(ws_host) else home]
         a += ["--"] + list(cmd)
         return a
 
     # ------------------------------------------------------------------
     def _collect(self, policy: Policy, env: Mapping[str, str], home: str) -> list:
-        """Concrete ``(path, mode)`` list sorted shallow -> deep."""
+        """Concrete ``(path, mode, src)`` list sorted shallow -> deep.
+
+        ``path`` is the SANDBOX destination; ``src`` the host path backing it
+        when that differs (bind remap; for a projected deny, the host path that
+        was denied), else ``None``."""
         rules = effective_rules(policy)
-        concrete: dict = {}   # path -> mode
+        concrete: dict = {}   # path -> (mode, src)
         globs: list = []
         host_path = env.get("PATH", "")
         rank = {"deny": 4, "overlay": 3, "tmp-overlay": 3, "ro": 2, "rw": 1}
 
-        def put(p, m):
+        def put(p, m, s=None):
             cur = concrete.get(p)
-            if cur is None or rank[m] >= rank[cur]:
-                concrete[p] = m
+            if cur is None or rank[m] >= rank[cur[0]]:
+                concrete[p] = (m, s)
 
         for r in rules:
             if r.path == "@PATH":
@@ -150,23 +156,36 @@ class BwrapBackend(Backend):
                 if r.mode != "deny":
                     raise BackendError(f"glob {r.path!r} is only supported for mode 'deny'")
                 globs.append(r.path)
+            elif r.mode == "deny":
+                # a projected deny sits at a sandbox path whose backing host
+                # path differs; existence/type are checked on the host path
+                hp = host_path_of(policy, r.path)
+                put(r.path, "deny", hp[0] if hp and hp[0] != r.path else None)
             else:
-                put(r.path, r.mode)
+                put(r.path, r.mode, r.src if r.remapped else None)
 
         # symlinked executables in PATH dirs need their real targets (ro)
         path_dirs = set(resolve.path_entries(host_path))
-        for p, m in list(concrete.items()):
-            if m == "ro" and p in path_dirs:
+        for p, (m, s) in list(concrete.items()):
+            if m == "ro" and s is None and p in path_dirs:
                 for real, _ in resolve.resolve_path_dir(p):
-                    concrete.setdefault(real, "ro")
+                    concrete.setdefault(real, ("ro", None))
 
         if globs:
-            bases = [p for p, m in concrete.items()
-                     if m in ("rw", "overlay", "tmp-overlay") and os.path.isdir(p)]
-            if policy.workspace and policy.workspace.path not in bases:
-                bases.append(policy.workspace.path)
+            # globs are expanded against HOST directories (the sources) and
+            # every match is masked at each sandbox location exposing it
+            bases = []
+            for p, (m, s) in concrete.items():
+                if (m in ("rw", "overlay", "tmp-overlay") or (m == "ro" and s)) \
+                        and m != "deny" and os.path.isdir(s or p) and (s or p) not in bases:
+                    bases.append(s or p)
+            if policy.workspace and policy.workspace.host_path not in bases:
+                bases.append(policy.workspace.host_path)
             for g in resolve.expand_globs(globs, bases):
                 put(g, "deny")
+                for sp, _m in project_host_path(policy, g):
+                    if sp != g:
+                        put(sp, "deny", g)
 
         # A rule path that is itself a symlink cannot be a mount destination
         # ("Can't mount on symlink destination"). Mount its real target at the
@@ -176,22 +195,30 @@ class BwrapBackend(Backend):
         links: list = []
         origin: dict = {}   # real path -> original rule path (overlay ids)
 
-        def put2(p, m):
+        def put2(p, m, s):
             cur = final.get(p)
-            if cur is None or rank[m] >= rank[cur]:
-                final[p] = m
+            if cur is None or rank[m] >= rank[cur[0]]:
+                final[p] = (m, s)
 
-        for p, m in concrete.items():
-            if os.path.islink(p):
+        for p, (m, s) in concrete.items():
+            if s is None and os.path.islink(p):
                 real = os.path.realpath(p)
-                put2(real, m)
+                put2(real, m, None)
                 origin.setdefault(real, p)
                 if m != "deny" and real != p and os.path.lexists(real):
                     links.append((p, real))
+            elif s is not None and m != "deny" and os.path.islink(p):
+                # remapped mount whose DESTINATION is a host symlink: mount at
+                # its real location (the source's own symlink is resolved in
+                # _emit_rule)
+                real = os.path.realpath(p)
+                put2(real, m, s)
+                origin.setdefault(real, p)
             else:
-                put2(p, m)
+                put2(p, m, s)
         links.sort(key=lambda lr: (_depth(lr[0]), lr[0]))
-        return sorted(final.items(), key=lambda kv: (_depth(kv[0]), kv[0])), links, origin
+        return ([(p, m, s) for p, (m, s) in
+                 sorted(final.items(), key=lambda kv: (_depth(kv[0]), kv[0]))], links, origin)
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -202,20 +229,40 @@ class BwrapBackend(Backend):
                 best = anc
         return (best, emitted[best]) if best is not None else (None, None)
 
+    def _ensure_dest(self, a: list, path: str, remap_src: str, emitted: dict) -> None:
+        """Make the destination of a remapped mount creatable: parent dirs on
+        an empty tmpfs / the bwrap root via ``--dir``; under a read-only mount
+        nothing can be created, so the destination must already exist."""
+        parent = os.path.dirname(path)
+        anc, info = self._nearest(emitted, parent if parent else "/")
+        if anc is None or (info and info[1]):
+            if parent and parent != "/":
+                a += ["--dir", parent]
+        elif info and info[0] == "ro" and not os.path.lexists(path):
+            raise BackendError(
+                f"cannot mount {remap_src} at {path}: the destination does not exist and "
+                f"{anc} is mounted read-only (pick an existing path, or a destination "
+                "under /tmp or $HOME)")
+
     def _emit_rule(self, a: list, path: str, mode: str, policy: Policy,
-                   ctx: LaunchContext, emitted: dict, rid_path: str = "") -> None:
-        if not os.path.lexists(path):
+                   ctx: LaunchContext, emitted: dict, rid_path: str = "",
+                   src: Optional[str] = None) -> None:
+        # ``path`` is the sandbox destination; ``host`` the host path backing
+        # it (the bind source, or for a projected deny the denied host path).
+        host = src or path
+        remap = src is not None
+        if not os.path.lexists(host):
             if mode != "deny" and policy.workspace and path == policy.workspace.path:
-                raise BackendError(f"workspace {path} does not exist")
+                raise BackendError(f"workspace {host} does not exist")
             return  # skip silently; never create mounts for absent paths
-        real = os.path.realpath(path)
+        real = os.path.realpath(host)
         anc, info = self._nearest(emitted, path)
 
         if mode == "deny":
             # nothing to hide if the parent is an empty tmpfs / not mounted
             if anc is None or (info and info[1]):
                 return
-            for dest in dict.fromkeys((path, real)):
+            for dest in dict.fromkeys((path,) if remap else (path, real)):
                 if os.path.isdir(real):
                     a += ["--tmpfs", dest]
                     emitted[dest] = ("deny", True)
@@ -223,9 +270,12 @@ class BwrapBackend(Backend):
                     a += ["--ro-bind", "/dev/null", dest]
             return
 
+        if remap:
+            self._ensure_dest(a, path, host, emitted)
+
         if mode == "ro":
             ranc, rinfo = self._nearest(emitted, real)
-            if info and info[0] == "ro" and not info[1] and \
+            if not remap and info and info[0] == "ro" and not info[1] and \
                     rinfo and rinfo[0] == "ro" and not rinfo[1]:
                 return  # already visible read-only through an ancestor mount
             a += ["--ro-bind", real, path]

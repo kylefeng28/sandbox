@@ -78,9 +78,11 @@ def policy_to_dict(pol: P.Policy) -> dict:
     d: dict = {"name": pol.name or "<inline>", "backend": pol.backend,
                "root": pol.root, "nested": pol.nested}
     if pol.workspace is not None:
-        d["workspace"] = {"path": pol.workspace.path, "mode": pol.workspace.mode}
+        d["workspace"] = {"path": pol.workspace.path, "mode": pol.workspace.mode,
+                          **({"source": pol.workspace.src} if pol.workspace.remapped else {})}
     if pol.rules:
-        d["path"] = [{"path": r.path, "mode": r.mode} for r in pol.rules]
+        d["path"] = [{"path": r.path, "mode": r.mode,
+                      **({"source": r.src} if r.remapped else {})} for r in pol.rules]
     d["net"] = {"mode": pol.net.mode}
     d["env"] = {"allow": list(pol.env.allow), "set": dict(pol.env.set),
                 "allow_secrets": list(pol.env.allow_secrets)}
@@ -179,14 +181,37 @@ class Instance:
             raise InstanceError(f"{self.overrides_file}: unknown keys {sorted(unknown)}")
         rules = list(pol.rules)
         ws = pol.workspace
+        unsets = list(pol.unsets)
         for i, e in enumerate(ov.get("path", [])):
             if not isinstance(e, dict) or "path" not in e or "mode" not in e:
                 raise InstanceError(f"overrides [[path]] #{i + 1} needs 'path' and 'mode'")
             p = os.path.normpath(os.path.expanduser(e["path"])) if not e["path"].startswith(("@", "**")) else e["path"]
             if not p.startswith(("/", "@", "**")):
                 raise InstanceError(f"overrides path {e['path']!r} must be absolute")
+            if e["mode"] == P.UNSET:
+                if ws is not None and ws.path == p:
+                    raise InstanceError(f"cannot unset the workspace path {p!r}; "
+                                        "change it with [workspace] instead")
+                rec = bool(e.get("recursive", False))
+                hit = [x for x in rules if P._unset_hits(p, x.path, x.path, rec)]
+                rules = [x for x in rules if x not in hit]
+                unsets.append(P.UnsetRecord(p, "<overrides>", tuple(x.source for x in hit), rec))
+                continue
             try:
-                r = P.PathRule(p, e["mode"], "<overrides>")
+                esrc = e.get("source")
+                if esrc is not None:   # host path of a bind mount (SRC:DST)
+                    if not isinstance(esrc, str):
+                        raise InstanceError(f"overrides [[path]] #{i + 1}: 'source' must be a string")
+                    esrc = os.path.normpath(os.path.expanduser(esrc))
+                    if not esrc.startswith("/"):
+                        raise InstanceError(f"overrides source {e['source']!r} must be absolute")
+                else:
+                    # no source given: keep the mount source of the rule being replaced
+                    old = next((x for x in rules + ([ws] if ws is not None else []) if x.path == p), None)
+                    if old is not None and old.remapped and e["mode"] != "deny":
+                        esrc = old.src
+                r = P.PathRule(path=p, mode=e["mode"], source="<overrides>",
+                               src=None if esrc == p else esrc)
             except P.PolicyError as ex:
                 raise InstanceError(str(ex)) from None
             rules = [x for x in rules if x.path != p]
@@ -200,7 +225,8 @@ class Instance:
                 net = P.NetPolicy(ov["net"].get("mode", net.mode))
             except P.PolicyError as ex:
                 raise InstanceError(str(ex)) from None
-        return dataclasses.replace(pol, rules=tuple(rules), workspace=ws, net=net)
+        return dataclasses.replace(pol, rules=tuple(rules), workspace=ws, net=net,
+                                   unsets=tuple(unsets))
 
     def policy_hash(self) -> str:
         return P.policy_hash(self.policy())
@@ -267,9 +293,9 @@ def create(name: str, template: str, workspace: Optional[str] = None,
     _check_name(name)
     if backend is not None and backend not in P.BACKENDS:
         raise InstanceError(f"invalid backend {backend!r} (expected one of {P.BACKENDS})")
-    ws = os.path.abspath(os.path.expanduser(workspace)) if workspace else None
     try:
-        pol = templates.load(template, workspace=ws)
+        ws, wsrc = P.parse_workspace_arg(workspace) if workspace else (None, None)  # SRC[:DST]
+        pol = templates.load(template, workspace=ws, workspace_source=wsrc)
     except P.PolicyError as e:
         raise InstanceError(str(e)) from None
     if backend:
@@ -455,7 +481,8 @@ def cmd_status(args) -> int:
     if ovp or "net" in inst.overrides():
         print("overrides:")
         for e in ovp:
-            print(f"  {e.get('mode', '?'):8} {e.get('path')}")
+            print(f"  {e.get('mode', '?'):8} {e.get('path')}"
+                  + (" (recursive)" if e.get("recursive") else ""))
         if "net" in inst.overrides():
             print(f"  net      {inst.overrides()['net'].get('mode')}")
     print(f"created:     {st.get('created', '-')}")

@@ -45,9 +45,11 @@ def build_argv(template: str, cmd: Sequence[str], *, workspace: Optional[str] = 
                bwrap_bin: str = "bwrap", seccomp: bool = False,
                limits: bool = False) -> list:
     env = dict(os.environ if env is None else env)
+    wsrc = None
     if workspace is not None:
-        workspace = os.path.abspath(os.path.expanduser(workspace))
-    pol = templates.load(template, workspace=workspace, home=env.get("HOME"))
+        workspace, wsrc = P.parse_workspace_arg(workspace)   # SRC[:DST]
+    pol = templates.load(template, workspace=workspace, workspace_source=wsrc,
+                         home=env.get("HOME"))
     pol = ephemeral_policy(pol, net)
     # The fd is inheritable, so it survives the os.execvp in run().
     fd = S.setup(pol)[0] if seccomp else None
@@ -69,8 +71,9 @@ def run(args) -> int:
         return 2
     try:
         env = dict(os.environ)
-        ws = os.path.abspath(os.path.expanduser(args.workspace)) if args.workspace else None
-        pol = ephemeral_policy(templates.load(args.template, workspace=ws, home=env.get("HOME")),
+        ws, wsrc = P.parse_workspace_arg(args.workspace) if args.workspace else (None, None)
+        pol = ephemeral_policy(templates.load(args.template, workspace=ws, workspace_source=wsrc,
+                                              home=env.get("HOME")),
                                getattr(args, "net", None))
         name = backends.resolve_name(getattr(args, "backend", None) or pol.backend, pol)
         if name == "srt":

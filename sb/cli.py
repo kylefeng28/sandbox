@@ -71,6 +71,11 @@ def _deny_cmd(args: argparse.Namespace) -> int:
     return overrides.cmd_deny(args)
 
 
+def _unset_cmd(args: argparse.Namespace) -> int:
+    from sb import overrides
+    return overrides.cmd_unset(args)
+
+
 def _net_cmd(args: argparse.Namespace) -> int:
     from sb import overrides
     return overrides.cmd_net(args)
@@ -315,15 +320,28 @@ def _policy_cmd(args: argparse.Namespace) -> int:
         out = {"name": pol.name, "backend": pol.backend, "root": pol.root,
                "net": pol.net.mode, "env_allow": list(pol.env.allow),
                "env_set": dict(pol.env.set),
-               "rules": [{"path": r.path, "mode": r.mode, "source": r.source} for r in rules]}
+               "rules": [{"path": r.path, "mode": r.mode, "source": r.source,
+                          **({"host_source": r.src} if r.remapped else {})} for r in rules]}
         text.append(f"policy:  {pol.name}\nbackend: {pol.backend}\nroot:    {pol.root}\n"
                     f"net:     {pol.net.mode}\n"
                     f"env allow: {', '.join(pol.env.allow) or '-'}")
         if pol.env.set:
             text.append("env set:   " + ", ".join(f"{k}={v}" for k, v in pol.env.set.items()))
-        rows = [[r.mode, r.path, r.source or "-"] for r in rules]
+        rows = [[r.mode, (f"{r.path}  <- {r.src}" if r.remapped else r.path), r.source or "-"]
+                for r in rules]
         text.append(instance._table(rows, ["MODE", "PATH", "SOURCE"]))
-    if args.explain is not None:
+        if pol.unsets:
+            out["unsets"] = [{"path": u.path, "layer": u.layer, "recursive": u.recursive,
+                              "removed_sources": list(u.removed_sources)} for u in pol.unsets]
+            text.append("unset:\n" + "\n".join(
+                "  " + X.describe_unset(u, pol) for u in pol.unsets))
+    if args.explain is not None and getattr(args, "host_path", False):
+        exs = X.explain_host(pol, os.path.abspath(os.path.expanduser(args.explain)),
+                             overrides=ov_file)
+        out["explain_host"] = [e.to_dict() for e in exs]
+        text.append("\n\n".join(e.format() for e in exs) if exs else
+                    f"host path {args.explain} is not exposed at any sandbox location")
+    elif args.explain is not None:
         ex = X.explain(pol, os.path.abspath(os.path.expanduser(args.explain)), overrides=ov_file)
         out["explain"] = ex.to_dict()
         text.append(ex.format())
@@ -360,7 +378,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("run", "one-shot ephemeral sandboxed command", cmd_rest=True)
     sp.add_argument("-t", "--template")
-    sp.add_argument("--workspace", default=None)
+    sp.add_argument("--workspace", default=None, metavar="SRC[:DST]",
+                    help="workspace directory; SRC:DST bind-mounts host SRC at DST in the sandbox")
     sp.add_argument("--net", choices=["none", "full"])
     sp.add_argument("--backend", choices=["bwrap", "srt", "auto"])
     sp.set_defaults(func=_run_cmd)
@@ -376,7 +395,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("create", "create a sandbox instance")
     sp.add_argument("name")
     sp.add_argument("-t", "--template")
-    sp.add_argument("--workspace", default=".")
+    sp.add_argument("--workspace", default=".", metavar="SRC[:DST]",
+                    help="workspace directory; SRC:DST bind-mounts host SRC at DST in the sandbox")
     sp.add_argument("--backend", choices=["bwrap", "srt"])
     sp.set_defaults(func=_create_cmd)
 
@@ -404,9 +424,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name", nargs="?")
     sp.set_defaults(func=_status_cmd)
 
-    sp = add("allow", "grant a path permission")
+    sp = add("allow", "grant a path permission (PATH, or SRC:DST to bind-mount host SRC at DST)")
     sp.add_argument("name")
-    sp.add_argument("path")
+    sp.add_argument("path", metavar="PATH|SRC:DST")
     g = sp.add_mutually_exclusive_group()
     g.add_argument("--ro", action="store_true")
     g.add_argument("--rw", action="store_true")
@@ -418,20 +438,30 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("path")
     sp.set_defaults(func=_deny_cmd)
 
+    sp = add("unset", "remove an inherited path rule (template/snapshot) by exact path")
+    sp.add_argument("name")
+    sp.add_argument("path")
+    sp.add_argument("--recursive", action="store_true",
+                    help="also remove rules located beneath PATH")
+    sp.set_defaults(func=_unset_cmd)
+
     sp = add("net", "set network mode")
     sp.add_argument("name")
     sp.add_argument("mode", choices=["none", "full"])
     sp.set_defaults(func=_net_cmd)
 
-    sp = add("revoke", "remove a path override")
+    sp = add("revoke", "remove a path override (by sandbox path / DST)")
     sp.add_argument("name")
-    sp.add_argument("path")
+    sp.add_argument("path", metavar="PATH|DST")
     sp.set_defaults(func=_revoke_cmd)
 
     sp = add("policy", "show or explain the resolved policy")
     sp.add_argument("name", nargs="?")
     sp.add_argument("-t", "--template", help="inspect a template directly (no instance)")
-    sp.add_argument("--explain", metavar="PATH")
+    sp.add_argument("--explain", metavar="PATH",
+                    help="explain a SANDBOX path (reports the host path it maps to)")
+    sp.add_argument("--host-path", action="store_true", dest="host_path",
+                    help="with --explain: PATH is a HOST path; list every sandbox location exposing it")
     sp.add_argument("--backend", choices=["bwrap", "srt"])
     sp.add_argument("--check", action="store_true")
     sp.add_argument("--json", action="store_true")
