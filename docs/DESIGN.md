@@ -1,0 +1,259 @@
+# `sb` — Semi-sandbox manager
+
+A tool for running agents, harnesses and untrusted programs in a **semi-sandboxed environment** on Linux (first) and macOS (later), without VMs or containers. It manages bubblewrap, overlayfs and (optionally) Anthropic's sandbox-runtime (`srt`) for you, with presets, per-instance state and dynamic policy changes.
+
+> **Status:** design. See [`TASKS.md`](TASKS.md) for milestones and task tracking.
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Default access: the current workspace, the directories in `$PATH`, and what a harness needs to function (`~/.claude`, `~/.config/opencode`, `~/.aws`, ...).
+- Read and write permissions are separate. Write is denied by default. Sensitive paths (SSH keys, GPG, browser profiles) are denied. Network is off by default.
+- Reusable **templates** (presets) and named **instances** with their own overlay state.
+- Safe workflow for untrusted code: run it, `sb diff` what it touched, then `sb commit` or `sb reset`.
+- Change policy while working (allow or deny paths, toggle network) without losing state.
+- Two backends behind one policy model: **native bwrap** and **srt**.
+
+**Non-goals**
+
+- Not a defense against kernel exploits or real malware. The kernel is shared. Use a VM for that.
+- Not a network filtering product. Network is `none` or `full` in v1.
+- Not a container runtime. There are no images or registries.
+
+**Threat model.** `sb` contains accidental damage, credential theft and sloppy or curious untrusted code. It does not contain a determined attacker with a kernel LPE, side channels, or access to a host service you explicitly exposed.
+
+## 2. Core idea
+
+A sandbox is **persistent state plus a policy, not a running process.**
+
+- An *instance* is a directory: resolved policy, overlay upper dirs, scratch `$HOME`, logs.
+- Each `launch` or `exec` compiles the policy into a fresh `bwrap` (or `srt`) invocation and runs it.
+- A *template* is a composable preset. An instance snapshots its resolved template at creation. Dynamic edits go into a separate `overrides.toml`, so `sb rebase` can pull in template updates without losing them.
+
+```
+policy (TOML, layered)
+   │  resolve: extends → expand tokens → resolve symlinks → sort by specificity
+   ▼
+Policy IR  (list of PathRule, NetPolicy, EnvPolicy, Limits)
+   │
+   ├──► BwrapBackend   → bwrap argv   (Linux, native, supports overlay)
+   ├──► SrtBackend     → srt settings.json + `srt -- cmd`   (Linux + macOS)
+   └──► (later) SeatbeltBackend → SBPL profile
+```
+
+### Backend capability matrix
+
+| Capability | bwrap (native) | srt | seatbelt (later) |
+|---|---|---|---|
+| ro / rw bind | yes | yes (allowRead / allowWrite) | yes |
+| deny paths | yes (mask) | yes (denyRead) | yes |
+| overlay / tmp-overlay | **yes** (bwrap ≥ 0.11) | no, emulated with a clone and diff, or unsupported | no, APFS `clonefile` copy |
+| allowlist root | yes | no | partial |
+| network none / full | yes (`--unshare-net`) | yes | yes |
+| seccomp / rlimits | yes | srt-managed | no |
+
+Where a backend cannot honor a rule, the compiler must **fail closed with a clear message**. It never silently drops a rule. `sb policy NAME --backend srt --check` lists what would be lost.
+
+## 3. Path modes (the policy vocabulary)
+
+| Mode | Meaning | bwrap primitive |
+|---|---|---|
+| `ro` | Read-only bind | `--ro-bind SRC DST` |
+| `rw` | Read-write bind | `--bind SRC DST` |
+| `overlay` | Reads see the real dir. Writes land in a persistent upper dir. | `--overlay-src`, `--overlay` |
+| `tmp-overlay` | Same, but the upper dir is ephemeral. | `--tmp-overlay` |
+| `deny` | Path appears nonexistent (masked) | `--tmpfs` over dirs, `--ro-bind /dev/null` over files |
+
+**Tokens:** `~`, `$WORKSPACE`, `$HOME`, `@PATH` (expands to every `$PATH` entry), `@harness` (the harness's declared dirs).
+
+**Precedence:** the most specific (longest) path wins. On a tie, `deny` beats `overlay` beats `ro` beats `rw`. Rules are emitted to bwrap sorted by depth, because later mounts shadow earlier ones.
+
+**Root styles**
+
+| Style | How | Use for |
+|---|---|---|
+| `allowlist` | Build `/` from scratch: `/usr` (ro), `/bin`, `/lib*` symlinks, an `/etc` subset, `/proc`, a minimal `/dev`, tmpfs `/tmp` and `$HOME`. | Untrusted code |
+| `permissive` | `--ro-bind / /`, then mask sensitive paths. | Trusted harnesses where compatibility matters |
+
+## 4. Overlay is the killer feature
+
+Three main uses:
+
+1. **Testing installers** (`curl | sh`): `tmp-overlay` on `$HOME` and `/usr/local`, run it, then `sb diff` shows every file touched.
+2. **Agent workspaces:** `overlay` on the workspace, then review with `sb diff`, apply with `sb commit [paths]`, or discard with `sb reset`.
+3. **Parallel agents:** `sb fork sb1 sb2` clones the upper dirs so each agent has an isolated workspace.
+
+### Persistent-escape files
+
+Files in a writable workspace that the host later *executes* are an escape path. The diff must flag them and require explicit confirmation to commit:
+
+`.git/hooks/*`, `.git/config`, `.envrc`, `.vscode/{tasks,settings,launch}.json`, `.claude/settings*.json`, `.claude/commands/*`, `.mcp.json`, `.bashrc`, `.zshrc`, `.profile`, `config.fish`, `Makefile`, `package.json` (scripts), `pyproject.toml`, `.pre-commit-config.yaml`, and anything executable.
+
+### Layout
+
+```
+~/.local/share/sb/instances/<name>/
+├── instance.toml      # resolved template snapshot (immutable except via rebase)
+├── overrides.toml     # dynamic allow/deny edits
+├── upper/<id>/        # overlay upper dirs (one per overlay rule)
+├── work/<id>/         # overlayfs workdirs (same fs as upper)
+├── home/              # scratch $HOME (if used)
+├── logs/
+└── state.json         # last launch, stale flag, backend, bwrap version
+```
+
+Templates live in `~/.config/sb/templates/*.toml`, with built-ins shipped in the package.
+
+### Caveats
+
+- bwrap overlay flags (`--overlay-src`, `--overlay`, `--tmp-overlay`, `--ro-overlay`) need **bwrap ≥ 0.11**. `sb doctor` checks.
+- Unprivileged overlay needs kernel ≥ 5.11.
+- Inside a user namespace, overlayfs uses **`user.overlay.*` xattrs** (`userxattr`). The diff tool must parse:
+  - whiteouts: char device 0/0
+  - opaque dirs: `user.overlay.opaque=y`
+  - redirects, if present
+- `upper` and `work` must be on the same filesystem and must not be on an overlayfs.
+- **Modifying the lower dir while mounted is undefined behavior.** `commit` therefore checks that each lower file's mtime and size are unchanged since launch and reports conflicts. If you keep editing the workspace on the host, use a reflink snapshot instead of an overlay.
+- **macOS has no overlayfs.** The substitute is an APFS `clonefile` copy plus diff and merge, with the same CLI semantics.
+
+## 5. Gotchas to handle
+
+| Gotcha | Handling |
+|---|---|
+| `$PATH` entries are full of symlinks (`~/.local/bin` → uv, pipx, mise, cargo, nix dirs) | `resolve` step follows symlinks and mounts the real targets (ro). `sb doctor` reports unresolved links. |
+| bwrap can't take globs | Expand at launch. Files created later aren't covered, which is another reason to use overlay and review. |
+| Harness needs `~/.aws` but untrusted code mustn't see it | Different cred sets per template. For tool-only sandboxes the harness stays outside (see §8). |
+| Env leaks (`AWS_*`, `GITHUB_TOKEN`, ...) | **Env allowlist** (`PATH`, `HOME`, `LANG`, `TERM`, ... plus template additions). Never a denylist. |
+| TIOCSTI keystroke injection | `--new-session` |
+| Host process visibility / ptrace | `--unshare-pid --proc /proc` |
+| Orphans | `--die-with-parent` |
+| Dangerous syscalls | seccomp: block `ptrace`, `io_uring_*`, `keyctl`, `userfaultfd`, `kexec_*`, `bpf`, and `unshare`/`clone` with `CLONE_NEWUSER` unless nested sandboxing is wanted |
+| Sockets leaking authority | Never mount docker.sock, `SSH_AUTH_SOCK`, dbus, X11 or Wayland unless explicitly added |
+| Resource exhaustion | `systemd-run --user --scope -p MemoryMax= -p TasksMax=` if available, else `prlimit` |
+| Ubuntu 24.04+ AppArmor blocks unprivileged userns | `sb doctor` detects `kernel.apparmor_restrict_unprivileged_userns` |
+| `/dev` | Minimal: `null zero full random urandom tty`, plus `pts` and `shm` |
+
+## 6. Network (v1)
+
+| Mode | Behavior |
+|---|---|
+| `none` (default) | `--unshare-net`. Only loopback inside. |
+| `full` | Shares the host network namespace. DNS comes from `/etc/resolv.conf`, which is ro-bound. |
+
+A later milestone may add a domain-allowlist proxy (the srt design: unix socket bridge plus filtering HTTP/SOCKS proxy). The policy schema reserves `net.mode = "proxy"` and `net.allow = [...]` now. In v1 it's an error with a pointer to this section.
+
+## 7. Dynamic capabilities
+
+bwrap's mount namespace is fixed at launch, so "dynamic" is layered. They're listed in recommended order.
+
+1. **Per-command policy (v1).** A REPL (`sb launch NAME --repl`) runs each command in a fresh bwrap against the *current* policy. `:allow ~/data ro` or `:net full` applies to the next command, with no restart. State lives in the upper dirs, so nothing is lost. Long-lived processes and a bare `bash` session need a restart. `sb status` marks them **stale** (policy hash differs from launch hash).
+2. **Hot-add via `nsenter` (experimental, Linux).** `open_tree(OPEN_TREE_CLONE)` on the host, `setns` into the sandbox user and mount namespaces, then `move_mount`. Add-only, and fiddly. Prototype in a late milestone.
+3. **FUSE powerbox (stretch, probably Rust).** A policy-enforcing filesystem broker with live allow and deny and per-access prompts. Not in scope for the first versions.
+4. **Rejected:** seccomp user-notify on `openat`. It's TOCTOU-prone and not a security boundary.
+
+## 8. Harness integration
+
+- **Whole harness inside the sandbox.** Simplest. If the harness has its own srt sandbox, nested bwrap needs the seccomp filter to allow `CLONE_NEWUSER`. A template flag `nested = true` does that.
+- **Harness outside, tools inside (better security).** The API key never enters the sandbox. Two routes:
+  - a `PreToolUse` hook rewriting Bash calls to `sb exec NAME -- bash -c ...`
+  - `sb serve`, an exec endpoint on a unix socket (an MCP server is a follow-up)
+
+## 9. Configuration
+
+Layered TOML. Example template, `~/.config/sb/templates/my-sandbox.toml`:
+
+```toml
+name    = "my-sandbox"
+extends = ["base", "claude", "lang-python", "deny-secrets"]
+backend = "bwrap"            # bwrap | srt | auto
+root    = "permissive"       # allowlist | permissive
+
+[workspace]
+path = "$CWD"
+mode = "overlay"             # rw | overlay | ro
+
+[[path]]
+path = "~/data/reference"
+mode = "ro"
+
+[[path]]
+path = "~/.aws"
+mode = "deny"
+
+[net]
+mode = "none"                # none | full   (proxy reserved)
+
+[env]
+allow = ["PATH", "HOME", "LANG", "TERM", "EDITOR"]
+set   = { SB_ACTIVE = "1" }
+
+[limits]
+memory = "4G"
+tasks  = 512
+timeout = "2h"
+```
+
+Built-in presets:
+
+| Preset | Contents |
+|---|---|
+| `base` | ro system dirs, `@PATH`, tmpfs `/tmp`, `/proc`, minimal `/dev`, net none, env allowlist |
+| `claude` | `~/.claude` (rw), `~/.claude.json` (rw), `~/.config/claude` |
+| `opencode` | `~/.config/opencode`, `~/.local/share/opencode` |
+| `aws-ro` | `~/.aws` (ro) |
+| `lang-python` / `lang-node` / `lang-rust` | caches and toolchain dirs (`~/.cache/uv`, `~/.npm`, `~/.cargo`, `~/.rustup`, ...) |
+| `git` | `~/.gitconfig` (ro) |
+| `deny-secrets` | `~/.ssh`, `~/.gnupg`, `~/.netrc`, browser profiles, `~/.config/gcloud`, keyrings, shell history, `**/.env*` |
+| `untrusted` | allowlist root, `tmp-overlay` on `$HOME`, net none, strict env, seccomp, limits |
+
+## 10. CLI sketch
+
+```
+sb run -t untrusted -- ./thing        # one-shot, ephemeral (the most common)
+sb template ls | show | new | edit
+sb create NAME [-t TEMPLATE] [--workspace .] [--backend bwrap|srt]
+sb launch NAME [--repl] [-- cmd]      # default: a shell
+sb exec NAME -- cmd
+sb ps | status [NAME]
+sb allow NAME PATH [--ro|--rw|--overlay]
+sb deny  NAME PATH
+sb net   NAME none|full
+sb policy NAME [--explain PATH] [--backend srt --check]
+sb diff NAME [--stat]
+sb commit NAME [PATHS...] [--yes]
+sb reset NAME [PATHS...]
+sb fork NAME NEW
+sb rebase NAME
+sb rm NAME
+sb learn -- cmd                       # trace file/network access, propose a policy
+sb doctor
+```
+
+`sb learn` runs the program under `strace -f -e trace=%file,%network` inside a permissive sandbox, then emits a minimal preset (like firejail `--build` or `aa-genprof`).
+
+## 11. Implementation language
+
+**Python 3.11+, stdlib only** (`tomllib`, `argparse`, `subprocess`, `os`), run through `uv`, in a single package `sb/`. The hot path is policy resolution, building argv and `exec`, so Python is adequate. Rust is a later option for seccomp, FUSE and static distribution. Shell only for thin shims.
+
+Suggested layout:
+
+```
+sb/
+  __init__.py  __main__.py  cli.py
+  policy.py     # TOML load, extends, token expansion, IR dataclasses, precedence
+  resolve.py    # PATH symlink resolution, glob expansion
+  backends/{base,bwrap,srt}.py
+  instance.py   # create/state/paths/overrides/fork/rebase
+  overlay.py    # upperdir walking, whiteouts, diff, commit, reset
+  doctor.py  repl.py  learn.py
+  templates/*.toml
+tests/
+```
+
+## 12. Testing strategy
+
+- Unit tests for the policy engine (precedence, tokens, extends) with no bwrap needed.
+- Golden tests for argv compilation.
+- Integration tests (skipped automatically when `bwrap` or userns is unavailable) that assert real behavior: write blocked, deny hides, overlay captures writes, net none blocks.
+- Overlay diff tests against real upper dirs from a bwrap run.
