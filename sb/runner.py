@@ -1,0 +1,73 @@
+"""One-shot ``sb run``: load a template, compile it with the bwrap backend, exec.
+
+Overlay choice: a one-shot run has no instance and nothing to ``diff``/``commit``
+afterwards, so every ``overlay`` rule (workspace or path) is converted to
+``tmp-overlay`` (changes live in a tmpfs upper and vanish when the sandbox
+exits). No state dir is created, so the process can be ``execvp``'d directly
+and keeps the TTY and exit code. Use ``sb create`` + ``sb launch`` to keep and
+review overlay changes.
+"""
+from __future__ import annotations
+
+import dataclasses
+import os
+import sys
+from typing import Mapping, Optional, Sequence
+
+from sb import policy as P
+from sb import templates
+from sb.backends.base import BackendError, LaunchContext
+from sb.backends.bwrap import BwrapBackend
+
+
+def ephemeral_policy(pol: P.Policy, net: Optional[str] = None) -> P.Policy:
+    """Copy of ``pol`` with overlay -> tmp-overlay and an optional net override."""
+    def conv(r: P.PathRule) -> P.PathRule:
+        return dataclasses.replace(r, mode="tmp-overlay") if r.mode == "overlay" else r
+
+    return dataclasses.replace(
+        pol,
+        workspace=conv(pol.workspace) if pol.workspace else None,
+        rules=tuple(conv(r) for r in pol.rules),
+        net=P.NetPolicy(net) if net else pol.net,
+    )
+
+
+def build_argv(template: str, cmd: Sequence[str], *, workspace: Optional[str] = None,
+               net: Optional[str] = None, env: Optional[Mapping[str, str]] = None,
+               bwrap_bin: str = "bwrap") -> list:
+    env = dict(os.environ if env is None else env)
+    if workspace is not None:
+        workspace = os.path.abspath(os.path.expanduser(workspace))
+    pol = templates.load(template, workspace=workspace, home=env.get("HOME"))
+    pol = ephemeral_policy(pol, net)
+    return BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
+                                                 instance_dirs=LaunchContext())
+
+
+def run(args) -> int:
+    cmd = list(args.cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("sb run: no command given (use: sb run -t TEMPLATE -- cmd ...)", file=sys.stderr)
+        return 2
+    if not args.template:
+        print("sb run: -t/--template is required", file=sys.stderr)
+        return 2
+    if getattr(args, "backend", None) == "srt":
+        print("sb run: srt backend not implemented yet", file=sys.stderr)
+        return 2
+    try:
+        argv = build_argv(args.template, cmd, workspace=args.workspace,
+                          net=getattr(args, "net", None))
+    except (P.PolicyError, BackendError) as e:
+        print(f"sb run: {e}", file=sys.stderr)
+        return 2
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        print(f"sb run: cannot exec {argv[0]}: {e}", file=sys.stderr)
+        return 127

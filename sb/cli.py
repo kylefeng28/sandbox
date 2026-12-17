@@ -15,6 +15,16 @@ def _stub(name: str):
     return run
 
 
+def _run_cmd(args: argparse.Namespace) -> int:
+    from sb import runner
+    return runner.run(args)
+
+
+def _doctor_cmd(args: argparse.Namespace) -> int:
+    from sb import doctor
+    return doctor.run(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sb", description="Semi-sandboxed environments (bwrap/srt + overlayfs).")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
@@ -28,8 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("run", "one-shot ephemeral sandboxed command", cmd_rest=True)
     sp.add_argument("-t", "--template")
-    sp.add_argument("--workspace", default=".")
+    sp.add_argument("--workspace", default=None)
+    sp.add_argument("--net", choices=["none", "full"])
     sp.add_argument("--backend", choices=["bwrap", "srt"])
+    sp.set_defaults(func=_run_cmd)
 
     sp = add("template", "manage templates (ls|show|new|edit)")
     sp.add_argument("action", nargs="?", choices=["ls", "show", "new", "edit"], default="ls")
@@ -98,7 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name")
 
     add("learn", "trace a command and propose a policy", cmd_rest=True)
-    add("doctor", "check the environment")
+    sp = add("doctor", "check the environment")
+    sp.set_defaults(func=_doctor_cmd)
     return p
 
 

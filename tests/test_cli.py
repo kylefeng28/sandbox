@@ -20,13 +20,12 @@ class CliTest(unittest.TestCase):
     def test_stub_exits_2(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = cli.main(["doctor"])
+            rc = cli.main(["ps"])
         self.assertEqual(rc, 2)
         self.assertIn("not implemented", err.getvalue())
 
     def test_stub_with_args(self):
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(cli.main(["run", "-t", "x", "--", "ls"]), 2)
             self.assertEqual(cli.main(["allow", "n", "/p", "--rw"]), 2)
 
 
