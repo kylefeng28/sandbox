@@ -9,7 +9,7 @@ mode = "ro"
 
 [[path]]
 path = "~/.claude.json"
-mode = "overlay"
+mode = "file-overlay"
 
 [[path]]
 path = "~/.claude"

@@ -63,12 +63,14 @@ Unknown keys are errors, with a suggestion.
 | `rw` | Read-write on the real path |
 | `overlay` | Reads see the real directory, writes land in a persistent overlay you review with `sb diff` |
 | `tmp-overlay` | Same, but discarded when the command exits |
+| `file-overlay` | Start with a private writable copy of a regular file and retain changes in the instance |
+| `tmp-file-overlay` | Discard the private file copy when the command exits |
 | `deny` | Hidden: the path appears not to exist |
 
-When several rules match a path, the most specific (longest) path wins. On a tie, `deny` beats `overlay` beats `ro` beats `rw`. In a one-shot `sb run`, every `overlay` becomes `tmp-overlay`.
+When several rules match a path, the most specific (longest) path wins. On a tie, `deny` beats all overlay modes, which beat `ro` beats `rw`. In a one-shot `sb run`, `overlay` becomes `tmp-overlay` and `file-overlay` becomes `tmp-file-overlay`.
 
-With bubblewrap, both overlay modes also accept regular files. In an allowlist
-instance, a standalone `overlay` file under scratch home is copied once into
+Use `overlay` and `tmp-overlay` only for directories. For regular files in existing templates, switch to `file-overlay` or `tmp-file-overlay`. In an allowlist
+instance, a standalone `file-overlay` file under scratch home is copied once into
 the private home. Applications can atomically replace it or delete it. These
 copies are separate from directory `diff`, `commit` and `reset`. A matching
 parent overlay handles its files directly. One-shot runs copy files into

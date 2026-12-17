@@ -19,7 +19,7 @@ from sb import policy as P
 # [limits] table.  Modes/roots not listed are unsupported.
 BACKEND_CAPS: dict = {
     "bwrap": {
-        "modes": {"ro", "rw", "overlay", "tmp-overlay", "deny"},
+        "modes": {"ro", "rw", *P.OVERLAY_MODES, "deny"},
         "roots": {"allowlist", "permissive"},
         "net": {"none", "full"},
         "seccomp": True,
@@ -133,10 +133,10 @@ def _lose_reason(loser: P.PathRule, winner: P.PathRule) -> str:
         return f"less specific (depth {ld} < {wd})"
     if ld > wd:  # cannot happen for a winner, kept for completeness
         return f"deeper (depth {ld} > {wd})"
-    lr, wr = P._RANK[loser.mode], P._RANK[winner.mode]
+    lr, wr = P.MODE_RANK[loser.mode], P.MODE_RANK[winner.mode]
     if lr < wr:
         return (f"tie-break at depth {ld}: {winner.mode} outranks {loser.mode} "
-                "(deny > overlay/tmp-overlay > ro > rw)")
+                "(deny > overlay modes > ro > rw)")
     return f"tie at depth {ld} and rank: the later rule wins"
 
 
@@ -181,6 +181,10 @@ def _visibility(policy: P.Policy, path: str, winner: Optional[P.PathRule],
         d = "visible read-only"
     elif m == "rw":
         d = "visible read-write"
+    elif m == "file-overlay":
+        d = "visible with an instance-local writable copy"
+    elif m == "tmp-file-overlay":
+        d = "visible with a temporary writable copy"
     elif m == "overlay":
         d = "visible; writes go to the persistent overlay upper dir"
     else:
@@ -311,7 +315,7 @@ def check_backend(policy: P.Policy, backend_name: str) -> list:
     for r in P.effective_rules(policy):
         if r.mode not in caps["modes"]:
             hint = ""
-            if r.mode in ("overlay", "tmp-overlay"):
+            if r.mode in P.OVERLAY_MODES:
                 hint = "; the rule would be dropped (use the bwrap backend, or ro/rw)"
             issues.append(Issue("error", "overlay",
                                 f"{name} cannot honor mode {r.mode!r} for {r.path}{hint}",

@@ -52,7 +52,7 @@ class FileOverlayTests(ArgvBase):
         self.ctx = LaunchContext(overlays={rule_id(self.path): (self.ws, str(self.work))},
                                  scratch_home=str(self.scratch))
 
-    def overlay(self, mode="overlay", **kw):
+    def overlay(self, mode="file-overlay", **kw):
         return self.build(pol(rules=[PathRule(self.path, mode)], **kw),
                           instance_dirs=self.ctx)
 
@@ -75,10 +75,18 @@ class FileOverlayTests(ArgvBase):
             self.overlay()
         self.assertFalse(Path(self.ws, self.source.name).exists())
 
+    def test_overlay_type_mismatch(self):
+        for mode in ("overlay", "tmp-overlay"):
+            with self.assertRaisesRegex(BackendError, "needs a directory"):
+                self.overlay(mode)
+        for mode in ("file-overlay", "tmp-file-overlay"):
+            with self.assertRaisesRegex(BackendError, "needs a regular file"):
+                self.build(pol(rules=[PathRule(self.ws, mode)]))
+
     def test_preview_does_not_seed(self):
         self.ctx.preview = True
         self.overlay()
-        self.overlay("tmp-overlay")
+        self.overlay("tmp-file-overlay")
         self.assertFalse(self.dest.exists())
         self.assertFalse(list(self.work.iterdir()))
 
@@ -94,7 +102,7 @@ class FileOverlayTests(ArgvBase):
 
     def test_tmp_file_inputs(self):
         for flag in ("--bind-data", "--file"):
-            argv = self.overlay("tmp-overlay")
+            argv = self.overlay("tmp-file-overlay")
             with file_inputs(argv) as (fd,):
                 self.assertIn((str(fd), self.path), pairs(argv, flag, 2))
                 self.assertEqual(os.read(fd, 10), b"host")
@@ -105,7 +113,7 @@ class FileOverlayTests(ArgvBase):
     def test_parent_overlay_handles_child(self):
         parent = str(self.source.parent)
         self.ctx.overlays[rule_id(parent)] = (self.ws, str(self.work))
-        argv = self.build(pol(rules=[PathRule(parent, "overlay"), PathRule(self.path, "overlay")]),
+        argv = self.build(pol(rules=[PathRule(parent, "overlay"), PathRule(self.path, "file-overlay")]),
                           instance_dirs=self.ctx)
         self.assertNotIn(self.path, argv)
         self.assertFalse(self.dest.exists())

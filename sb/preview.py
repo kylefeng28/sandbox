@@ -108,7 +108,7 @@ def placeholder_ctx(policy: P.Policy, root: str = "<instance>") -> LaunchContext
     """LaunchContext with placeholder upper/work paths (nothing is created)."""
     ov = {}
     for r in P.effective_rules(policy):
-        if r.mode == "overlay":
+        if r.mode in P.TEMPORARY_MODE:
             rid = rule_id(r.path)
             ov[rid] = (f"{root}/upper/{rid}", f"{root}/work/{rid}")
     return LaunchContext(overlays=ov,
@@ -120,7 +120,7 @@ def instance_ctx(inst) -> LaunchContext:
     pol = inst.policy()
     ov = {}
     for r in P.effective_rules(pol):
-        if r.mode == "overlay":
+        if r.mode in P.TEMPORARY_MODE:
             ov[rule_id(r.path)] = (str(inst.upper_dir(r.path)), str(inst.work_dir(r.path)))
     ctx = LaunchContext(overlays=ov,
                         scratch_home=str(inst.home_dir) if pol.root == "allowlist" else None)

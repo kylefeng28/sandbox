@@ -3,9 +3,7 @@
 bwrap is ``execvp``'d; srt runs as a child process (settings file cleaned up after).
 
 Overlay choice: a one-shot run has no instance and nothing to ``diff``/``commit``
-afterwards, so every ``overlay`` rule (workspace or path) is converted to
-``tmp-overlay`` (changes live in a tmpfs upper and vanish when the sandbox
-exits). No state dir is created, so the process can be ``execvp``'d directly
+afterwards, so persistent directory and file overlays become temporary. No state dir is created, so the process can be ``execvp``'d directly
 and keeps the TTY and exit code. Use ``sb create`` + ``sb launch`` to keep and
 review overlay changes.
 """
@@ -28,9 +26,9 @@ from sb.backends.srt import SrtBackend
 
 
 def ephemeral_policy(pol: P.Policy, net: Optional[str] = None) -> P.Policy:
-    """Copy of ``pol`` with overlay -> tmp-overlay and an optional net override."""
+    """Copy of ``pol`` with temporary overlays and an optional net override."""
     def conv(r: P.PathRule) -> P.PathRule:
-        return dataclasses.replace(r, mode="tmp-overlay") if r.mode == "overlay" else r
+        return dataclasses.replace(r, mode=P.TEMPORARY_MODE[r.mode]) if r.mode in P.TEMPORARY_MODE else r
 
     return dataclasses.replace(
         pol,

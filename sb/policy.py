@@ -21,7 +21,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional, Union
 
-MODES = ("ro", "rw", "overlay", "tmp-overlay", "deny")
+TEMPORARY_MODE = {"overlay": "tmp-overlay", "file-overlay": "tmp-file-overlay"}
+OVERLAY_MODES = (*TEMPORARY_MODE, *TEMPORARY_MODE.values())
+MODES = ("ro", "rw", *OVERLAY_MODES, "deny")
 # Loader-only pseudo-mode: removes inherited rules; never a PathRule mode and
 # never seen by backends.
 UNSET = "unset"
@@ -30,7 +32,7 @@ BACKENDS = ("bwrap", "srt", "auto")
 ROOTS = ("allowlist", "permissive")
 NET_MODES = ("none", "full")
 # Tie-break rank on equal path depth: higher wins.
-_RANK = {"deny": 4, "overlay": 3, "tmp-overlay": 3, "ro": 2, "rw": 1}
+MODE_RANK = {"deny": 4, **dict.fromkeys(OVERLAY_MODES, 3), "ro": 2, "rw": 1}
 
 _TOP_KEYS = {"name", "description", "extends", "backend", "root", "workspace",
              "path", "net", "env", "limits", "nested"}
@@ -707,14 +709,14 @@ def host_path_of(policy: Policy, sandbox_path: str) -> Optional[tuple]:
 
 
 def _key(rule: PathRule) -> tuple:
-    return (_depth(rule.path), _RANK[rule.mode])
+    return (_depth(rule.path), MODE_RANK[rule.mode])
 
 
 def effective_rules(policy: Policy) -> list[PathRule]:
     """Rules with same-path conflicts resolved, sorted shallow -> deep.
 
     Emit mounts in this order: later (deeper) mounts shadow earlier ones.
-    Among identical paths only the tie-break winner (deny > overlay/tmp-overlay
+    Among identical paths only the tie-break winner (deny > overlay modes
     > ro > rw; later layer wins a remaining tie) survives. Rules are keyed by
     SANDBOX path; denies projected onto remapped mounts are included (their
     ``source`` provenance says ``projected from deny ...``).
@@ -722,14 +724,14 @@ def effective_rules(policy: Policy) -> list[PathRule]:
     best: dict[str, PathRule] = {}
     for r in _all_rules(policy):
         cur = best.get(r.path)
-        if cur is None or _RANK[r.mode] >= _RANK[cur.mode]:
+        if cur is None or MODE_RANK[r.mode] >= MODE_RANK[cur.mode]:
             best[r.path] = r
     return sorted(best.values(), key=lambda r: (_depth(r.path), r.path))
 
 
 def decide(policy: Policy, path: Union[str, os.PathLike]) -> Optional[Decision]:
     """The rule that governs ``path``: longest matching path wins; ties by
-    deny > overlay/tmp-overlay > ro > rw. ``None`` if no rule covers it
+    deny > overlay modes > ro > rw. ``None`` if no rule covers it
     (the root style decides then)."""
     p = os.path.normpath(str(path))
     winner: Optional[PathRule] = None

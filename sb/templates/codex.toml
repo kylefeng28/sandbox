@@ -23,15 +23,15 @@ mode = "overlay"
 
 [[path]]
 path = "~/.codex/auth.json"
-mode = "overlay"
+mode = "file-overlay"
 
 [[path]]
 path = "~/.codex/auth.json.lock"
-mode = "overlay"
+mode = "file-overlay"
 
 [[path]]
 path = "~/.codex/auth.lock"
-mode = "overlay"
+mode = "file-overlay"
 
 # An overlay alone would still expose host sessions and runtime state.
 [[path]]

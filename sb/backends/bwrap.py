@@ -15,7 +15,7 @@ from typing import Mapping, Optional, Sequence
 
 from sb import envscrub, resolve
 from sb.backends.base import Backend, BackendError, LaunchContext, rule_id
-from sb.policy import Policy, effective_rules, host_path_of, project_host_path
+from sb.policy import MODE_RANK, OVERLAY_MODES, Policy, effective_rules, host_path_of, project_host_path
 
 # System dirs of the allowlist root. Symlinks on the host are recreated as
 # symlinks, real dirs are ro-bound.
@@ -198,11 +198,10 @@ class BwrapBackend(Backend):
         concrete: dict = {}   # path -> (mode, src)
         globs: list = []
         host_path = env.get("PATH", "")
-        rank = {"deny": 4, "overlay": 3, "tmp-overlay": 3, "ro": 2, "rw": 1}
 
         def put(p, m, s=None):
             cur = concrete.get(p)
-            if cur is None or rank[m] >= rank[cur[0]]:
+            if cur is None or MODE_RANK[m] >= MODE_RANK[cur[0]]:
                 concrete[p] = (m, s)
 
         for r in rules:
@@ -237,7 +236,7 @@ class BwrapBackend(Backend):
             # every match is masked at each sandbox location exposing it
             bases = []
             for p, (m, s) in concrete.items():
-                if (m in ("rw", "overlay", "tmp-overlay") or (m == "ro" and s)) \
+                if (m in ("rw", *OVERLAY_MODES) or (m == "ro" and s)) \
                         and m != "deny" and os.path.isdir(s or p) and (s or p) not in bases:
                     bases.append(s or p)
             if policy.workspace and policy.workspace.host_path not in bases:
@@ -258,7 +257,7 @@ class BwrapBackend(Backend):
 
         def put2(p, m, s):
             cur = final.get(p)
-            if cur is None or rank[m] >= rank[cur[0]]:
+            if cur is None or MODE_RANK[m] >= MODE_RANK[cur[0]]:
                 final[p] = (m, s)
 
         for p, (m, s) in concrete.items():
@@ -354,10 +353,13 @@ class BwrapBackend(Backend):
         elif mode == "rw":
             a += ["--bind", real, path]
             emitted[path] = ("rw", False)
-        elif mode in ("overlay", "tmp-overlay"):
-            if os.path.isfile(real):
+        elif mode in OVERLAY_MODES:
+            if mode in ("file-overlay", "tmp-file-overlay"):
+                if not os.path.isfile(real):
+                    raise BackendError(f"{mode} needs a regular file: {path}")
+                parent_mode = "overlay" if mode == "file-overlay" else "tmp-overlay"
                 # A matching directory overlay already provides copy-on-write.
-                if not remap and info and info[0] == mode and info[2] == anc:
+                if not remap and info and info[0] == parent_mode and info[2] == anc:
                     return
                 try:
                     self._file_overlay(a, path, real, mode, ctx, anc, info, rid_path, home)
@@ -365,7 +367,7 @@ class BwrapBackend(Backend):
                     raise BackendError(f"cannot overlay {path}: {exc}") from exc
                 return
             if not os.path.isdir(real):
-                raise BackendError(f"{mode} needs a regular file or directory: {path}")
+                raise BackendError(f"{mode} needs a directory: {path} (use {mode.replace('overlay', 'file-overlay')} for files)")
             a += ["--overlay-src", real]
             if mode == "overlay":
                 rid = rule_id(rid_path or path)
@@ -383,7 +385,7 @@ class BwrapBackend(Backend):
     @staticmethod
     def _file_overlay(a, path, real, mode, ctx, anc, info, rid_path, home):
         scratch = ctx.scratch_home and info and info[1] and anc == home
-        if mode == "tmp-overlay":
+        if mode == "tmp-file-overlay":
             # --file permits atomic replacement on a fresh tmpfs. Else use a
             # private mount so writes never reach a persistent or host parent.
             flag = "--file" if not scratch and (not info or info[1]) else "--bind-data"

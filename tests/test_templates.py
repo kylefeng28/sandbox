@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sb import policy, templates
+from sb import policy, runner, templates
 
 BUILTINS = ["base-coding-agent", "coding-agent", "claude", "codex", "base", "opencode", "aws-ro", "lang-python", "lang-node",
             "lang-rust", "git", "deny-secrets", "untrusted", "my-sandbox"]
@@ -46,10 +46,15 @@ class TemplateTests(unittest.TestCase):
             self.assertNotIn(name + "-agent", dict(templates.list_templates()))
             self.assertEqual(templates.lookup(name + "-agent"), templates.lookup(name))
 
+    def test_one_shot_file_overlay(self):
+        pol = runner.ephemeral_policy(templates.load("claude", home="/h", cwd="/w"))
+        self.assertEqual(policy.decide(pol, "/h/.claude.json").rule.mode, "tmp-file-overlay")
+        self.assertEqual(policy.decide(pol, "/h/.claude").rule.mode, "tmp-overlay")
+
     def test_my_sandbox_inherits_claude(self):
         pol = templates.load("my-sandbox", home="/h", cwd="/w")
         self.assertEqual(policy.decide(pol, "/h/.claude/skills/a").rule.mode, "overlay")
-        self.assertEqual(policy.decide(pol, "/h/.claude.json").rule.mode, "overlay")
+        self.assertEqual(policy.decide(pol, "/h/.claude.json").rule.mode, "file-overlay")
         self.assertEqual(pol.net.mode, "none")
         self.assertEqual(pol.root, "permissive")
 
@@ -72,7 +77,7 @@ class TemplateTests(unittest.TestCase):
                     ".cache/uv", ".cargo/registry", ".cargo/git", ".npm/_cacache"]})
                 search = "/agent-bin:/usr/local/bin:/usr/bin:/bin"
                 if "claude" in tools:
-                    expected["/h/.claude.json"] = "overlay"
+                    expected["/h/.claude.json"] = "file-overlay"
                 if name in ("opencode", "coding-agent"):
                     search = "/opt/opencode/bin:" + search
                     expected["/opt/opencode/bin"] = "ro"
@@ -80,12 +85,12 @@ class TemplateTests(unittest.TestCase):
                                      "/h/.opencode/bin")
                     expected["/h/.local/share/opencode"] = "overlay"
                     for config in ("cli.json", "opencode.jsonc"):
-                        expected["/h/.config/opencode/" + config] = "overlay"
+                        expected["/h/.config/opencode/" + config] = "file-overlay"
                     self.assertEqual(policy.decide(pol, "/h/.config/opencode/service.json").rule.mode,
                                      "deny")
                 if "codex" in tools:
                     for config in ("auth.json", "auth.json.lock", "auth.lock"):
-                        expected["/h/.codex/" + config] = "overlay"
+                        expected["/h/.codex/" + config] = "file-overlay"
                     for directory in ("app-server-control", "app-server-daemon"):
                         path = "/h/.codex/" + directory + "/daemon.sock"
                         self.assertEqual(policy.decide(pol, path).rule.mode, "deny")

@@ -12,11 +12,11 @@ mode = "ro"
 
 [[path]]
 path = "~/.config/opencode/cli.json"
-mode = "overlay"
+mode = "file-overlay"
 
 [[path]]
 path = "~/.config/opencode/opencode.jsonc"
-mode = "overlay"
+mode = "file-overlay"
 
 [[path]]
 path = "~/.config/opencode/service.json"

@@ -25,7 +25,7 @@ class LaunchContext:
     """Per-launch state supplied by the caller (instance store or one-shot run).
 
     overlays:     rule id (see :func:`rule_id`) -> (upper_dir, work_dir) host
-                  paths for ``overlay`` rules. ``tmp-overlay`` needs none.
+                  paths for persistent directory and file overlays.
     scratch_home: host dir bind-mounted rw on ``$HOME`` (instead of an empty
                   tmpfs / the real home).
     env:          extra variables set inside the sandbox (after the allowlist,

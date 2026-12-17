@@ -90,7 +90,7 @@ def clear_snapshot(inst: I.Instance, rule_path: str, rels=None) -> None:
 
 
 def _overlay_rules(pol: P.Policy) -> list:
-    return [r for r in P.effective_rules(pol) if r.mode == "overlay"]
+    return [r for r in P.effective_rules(pol) if r.mode in P.TEMPORARY_MODE]
 
 
 def _update_snapshots(inst: I.Instance, rules) -> None:
@@ -159,7 +159,7 @@ def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bw
                 argv[argv.index("--chdir") + 1] = cwd
         else:
             _set_srt_cwd(argv, cmd, cwd)
-    return argv, pol, orules
+    return argv, pol, [r for r in orules if r.mode == "overlay"]
 
 
 def _wait(proc: subprocess.Popen) -> int:
