@@ -1,4 +1,4 @@
-"""Backend selection (DESIGN §2): ``auto`` -> bwrap on Linux, srt on macOS."""
+"""Backend selection (DESIGN §2): ``auto`` -> bwrap on Linux, seatbelt on macOS."""
 from __future__ import annotations
 
 import platform as _platform
@@ -10,7 +10,7 @@ from typing import Callable, Optional, Union
 from sb.backends.base import Backend, BackendError
 from sb.policy import Policy
 
-NAMES = ("auto", "bwrap", "srt")
+NAMES = ("auto", "bwrap", "srt", "seatbelt")
 
 
 def _run(argv: list) -> int:
@@ -34,6 +34,9 @@ class Probes:
     def srt_present(self) -> bool:
         return bool(self.which("srt"))
 
+    def seatbelt_present(self) -> bool:
+        return bool(self.which("sandbox-exec"))
+
 
 def _needs_more_than_srt(policy: Policy) -> list:
     """Messages for policy features only bwrap can honor (overlay, allowlist root...)."""
@@ -42,9 +45,15 @@ def _needs_more_than_srt(policy: Policy) -> list:
             if i.severity == "error" and i.code in ("overlay", "root", "rlimits")]
 
 
+def _needs_more_than_seatbelt(policy: Policy) -> list:
+    """Messages for policy features seatbelt cannot honor (overlay, remap, limits...)."""
+    from sb.explain import check_backend
+    return [i.message for i in check_backend(policy, "seatbelt") if i.severity == "error"]
+
+
 def resolve_name(name: str, policy: Optional[Policy] = None, *,
                  platform: Optional[str] = None, probes: Optional[Probes] = None) -> str:
-    """Resolve ``auto`` to ``bwrap`` or ``srt`` (other names pass through)."""
+    """Resolve ``auto`` to ``bwrap`` / ``seatbelt`` / ``srt`` (other names pass through)."""
     if name not in NAMES:
         raise BackendError(f"unknown backend {name!r} (expected one of {', '.join(NAMES)})")
     if name != "auto":
@@ -52,17 +61,17 @@ def resolve_name(name: str, policy: Optional[Policy] = None, *,
     pr = probes or Probes()
     system = (platform or pr.system()).lower()
     if system == "darwin":
-        if not pr.srt_present():
-            raise BackendError("backend 'auto' on macOS needs srt "
-                               "(npm i -g @anthropic-ai/sandbox-runtime), which was not found in PATH")
+        if not pr.seatbelt_present():
+            raise BackendError("backend 'auto' on macOS needs sandbox-exec "
+                               "(/usr/bin/sandbox-exec), which was not found in PATH")
         if policy is not None:
-            lacking = _needs_more_than_srt(policy)
+            lacking = _needs_more_than_seatbelt(policy)
             if lacking:
                 raise BackendError(
-                    "backend 'auto' picked srt (macOS) but the policy needs features srt "
-                    "cannot honor:\n  - " + "\n  - ".join(lacking)
-                    + "\nuse ro/rw rules with a permissive root, or a different template")
-        return "srt"
+                    "backend 'auto' picked seatbelt (macOS) but the policy needs features "
+                    "seatbelt cannot honor:\n  - " + "\n  - ".join(lacking)
+                    + "\nuse ro/rw rules mounted at their own paths, or a different template")
+        return "seatbelt"
     if system == "linux":
         if pr.bwrap_works():
             return "bwrap"
@@ -89,6 +98,9 @@ def get_backend(name_or_policy: Union[str, Policy], *, platform: Optional[str] =
     if real == "bwrap":
         from sb.backends.bwrap import BwrapBackend
         return BwrapBackend(**kw)
+    if real == "seatbelt":
+        from sb.backends.seatbelt import SeatbeltBackend
+        return SeatbeltBackend(**kw)
     from sb.backends.srt import SrtBackend
     return SrtBackend(**kw)
 

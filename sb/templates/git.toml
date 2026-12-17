@@ -6,3 +6,27 @@ mode = "ro"
 [[path]]
 path = "~/.config/git"
 mode = "ro"
+
+# macOS: /usr/bin/git is an xcode-select shim; the real git, its helpers and the
+# system gitconfig live in the Command Line Tools (or Xcode / Homebrew).
+[[path]]
+path = "/Library/Developer/CommandLineTools"
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "/opt/homebrew/etc/gitconfig"
+mode = "ro"
+platform = "darwin"
+# Global ignore / attributes files some setups keep next to ~/.gitconfig.
+[[path]]
+path = "~/.gitignore"
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "~/.gitignore_global"
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "~/.gitattributes"
+mode = "ro"
+platform = "darwin"

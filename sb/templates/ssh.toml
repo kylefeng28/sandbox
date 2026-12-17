@@ -1,0 +1,25 @@
+name = "ssh"
+description = "SSH client config and host verification (read-only, no private keys)"
+# Only what ssh/git-over-ssh needs to READ; private keys stay hidden (combine with
+# deny-secrets, whose deny on ~/.ssh is shallower than these rules and loses to them).
+# known_hosts is read-only: a new host must be accepted outside the sandbox first.
+# For an agent: add the socket and `[env] allow_secrets = ["SSH_AUTH_SOCK"]` yourself
+# (that lets the sandbox USE every key in your agent, so it is not the default).
+
+[[path]]
+path = "~/.ssh/config"
+mode = "ro"
+[[path]]
+path = "~/.ssh/config.d"
+mode = "ro"
+[[path]]
+path = "~/.ssh/known_hosts"
+mode = "ro"
+[[path]]
+path = "~/.ssh/allowed_signers"
+mode = "ro"
+
+# System-wide client config; on macOS the crypto policy lives under /etc/ssh/crypto.
+[[path]]
+path = "/etc/ssh"
+mode = "ro"

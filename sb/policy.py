@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +29,11 @@ MODES = ("ro", "rw", *OVERLAY_MODES, "deny")
 # never seen by backends.
 UNSET = "unset"
 LOADER_MODES = MODES + (UNSET,)
-BACKENDS = ("bwrap", "srt", "auto")
+BACKENDS = ("bwrap", "srt", "seatbelt", "auto")
+# ``platform = ...`` on a [[path]] entry (M7.4): the entry only applies on the
+# listed platform(s); on any other host it is dropped while the template is
+# parsed (so merge/unset/explain/snapshots only ever see the active rules).
+PLATFORMS = ("linux", "darwin")
 ROOTS = ("allowlist", "permissive")
 NET_MODES = ("none", "full")
 # Tie-break rank on equal path depth: higher wins.
@@ -41,6 +46,13 @@ _GLOB_CHARS = set("*?[")
 
 class PolicyError(ValueError):
     """Raised for any invalid policy / template."""
+
+
+def current_platform() -> str:
+    """``"darwin"`` / ``"linux"`` (else ``sys.platform``): what ``platform = ...``
+    entries are matched against when ``load_policy`` gets no explicit platform."""
+    return "darwin" if sys.platform == "darwin" else (
+        "linux" if sys.platform.startswith("linux") else sys.platform)
 
 
 @dataclass(frozen=True)
@@ -181,6 +193,15 @@ class UnsetRecord(NamedTuple):
     recursive: bool = False
 
 
+class InactiveRule(NamedTuple):
+    """A ``[[path]]`` entry skipped because its ``platform`` does not match the
+    host (provenance for ``--explain`` / ``template show``; never hashed)."""
+    path: str
+    mode: str
+    layer: str
+    platforms: tuple
+
+
 @dataclass(frozen=True)
 class _Unset:
     """Pending ``unset`` entry inside a merged layer (loader-internal)."""
@@ -201,6 +222,8 @@ class Policy:
     limits: Limits = field(default_factory=Limits)
     nested: bool = False
     unsets: tuple = ()   # tuple[UnsetRecord]; provenance only, never hashed
+    platform: str = ""   # platform the ``platform = ...`` entries were resolved for
+    inactive: tuple = ()   # tuple[InactiveRule]; provenance only, never hashed
 
 
 @dataclass(frozen=True)
@@ -294,6 +317,7 @@ class _Layer:
     limits: dict = field(default_factory=dict)
     nested: Optional[bool] = None
     name: str = ""
+    inactive: list = field(default_factory=list)   # InactiveRule: other-platform entries
 
     def overlay(self, child: "_Layer") -> None:
         for attr in ("backend", "root", "workspace", "net", "nested"):
@@ -301,6 +325,7 @@ class _Layer:
             if v is not None:
                 setattr(self, attr, v)
         self.rules.extend(child.rules)
+        self.inactive.extend(child.inactive)
         for a in child.env_allow:
             if a not in self.env_allow:
                 self.env_allow.append(a)
@@ -311,7 +336,20 @@ class _Layer:
         self.limits.update(child.limits)
 
 
-def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
+def _parse_platforms(value, where: str, layer: str) -> tuple:
+    """``platform = "darwin"`` or ``["linux", "darwin"]`` -> tuple of names."""
+    vals = [value] if isinstance(value, str) else value
+    if not isinstance(vals, list) or not vals or not all(isinstance(v, str) for v in vals):
+        raise PolicyError(f"{layer}: {where} 'platform' must be a platform name or a "
+                          f"non-empty list of them ({', '.join(PLATFORMS)})")
+    for v in vals:
+        if v not in PLATFORMS:
+            raise PolicyError(f"{layer}: {where} " + _bad("platform", v, PLATFORMS))
+    return tuple(dict.fromkeys(vals))
+
+
+def _parse_layer(data: dict, layer: str, platform: Optional[str] = None) -> tuple[_Layer, list[str]]:
+    platform = platform or current_platform()
     if not isinstance(data, dict):
         raise PolicyError(f"{layer}: template must be a table")
     _check_keys(data, _TOP_KEYS, "top level", layer)
@@ -357,7 +395,7 @@ def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
     for i, p in enumerate(paths):
         if not isinstance(p, dict):
             raise PolicyError(f"{layer}: path[{i}] must be a table")
-        _check_keys(p, {"path", "mode", "recursive", "source"}, f"[[path]] #{i + 1}", layer)
+        _check_keys(p, {"path", "mode", "recursive", "source", "platform"}, f"[[path]] #{i + 1}", layer)
         if "source" in p and not isinstance(p["source"], str):
             raise PolicyError(f"{layer}: [[path]] #{i + 1} 'source' must be a string")
         if "source" in p and p.get("mode") == UNSET:
@@ -373,6 +411,12 @@ def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
                 raise PolicyError(f"{layer}: [[path]] #{i + 1} 'recursive' only applies to mode = \"unset\"")
             if not isinstance(p["recursive"], bool):
                 raise PolicyError(f"{layer}: [[path]] #{i + 1} 'recursive' must be a boolean")
+        if "platform" in p:
+            plats = _parse_platforms(p["platform"], f"[[path]] #{i + 1}", layer)
+            if platform not in plats:
+                # not for this host: validated above, then dropped (kept only as provenance)
+                L.inactive.append(InactiveRule(p["path"], p["mode"], layer, plats))
+                continue
         if p["mode"] == UNSET:
             L.rules.append(_Unset(p["path"], layer, bool(p.get("recursive", False))))
         else:
@@ -427,8 +471,9 @@ def _parse_layer(data: dict, layer: str) -> tuple[_Layer, list[str]]:
 Lookup = Callable[[str], dict]
 
 
-def _resolve(name: str, data: dict, lookup: Lookup, stack: tuple) -> _Layer:
-    layer, bases = _parse_layer(data, name)
+def _resolve(name: str, data: dict, lookup: Lookup, stack: tuple,
+             platform: Optional[str] = None) -> _Layer:
+    layer, bases = _parse_layer(data, name, platform)
     merged = _Layer(name=name)
     for b in bases:
         if b in stack or b == name:
@@ -438,7 +483,7 @@ def _resolve(name: str, data: dict, lookup: Lookup, stack: tuple) -> _Layer:
             bdata = lookup(b)
         except (KeyError, FileNotFoundError) as e:
             raise PolicyError(f"{name}: cannot find base template {b!r} ({e})") from None
-        merged.overlay(_resolve(b, bdata, lookup, stack + (name,)))
+        merged.overlay(_resolve(b, bdata, lookup, stack + (name,), platform))
     merged.overlay(layer)
     return merged
 
@@ -472,6 +517,7 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
                 home: Optional[str] = None, cwd: Optional[str] = None,
                 workspace: Optional[str] = None,
                 workspace_source: Optional[str] = None,
+                platform: Optional[str] = None,
                 expand_path_token: Optional[Callable[[str], list]] = None) -> Policy:
     """Load, merge and expand a policy.
 
@@ -482,8 +528,10 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
     ``@PATH``; without it such tokens stay in the rules for the resolver.
     ``workspace`` overrides the workspace (sandbox) path (the mode is kept);
     ``workspace_source`` is then the host directory mounted there (default:
-    the same path).
+    the same path). ``platform`` ("linux"/"darwin", default: this host) selects
+    which ``[[path]] platform = ...`` entries are active.
     """
+    platform = platform or current_platform()
     home = home or os.path.expanduser("~")
     cwd = cwd or os.getcwd()
 
@@ -506,7 +554,7 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
     if not isinstance(name, str):
         raise PolicyError("'name' must be a string")
 
-    L = _resolve(name, data, lookup, ())
+    L = _resolve(name, data, lookup, (), platform)
 
     ws_rule = L.workspace
     if workspace is None and workspace_source is not None:
@@ -578,6 +626,8 @@ def load_policy(source: Union[dict, str, os.PathLike], lookup: Lookup, *,
         limits=Limits(**L.limits),
         nested=bool(L.nested),
         unsets=tuple(unsets),
+        platform=platform,
+        inactive=tuple(L.inactive),
     )
 
 

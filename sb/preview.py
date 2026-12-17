@@ -1,7 +1,8 @@
 """Preview what a policy compiles to (M6.4): ``sb policy --show`` / ``sb run --dry-run``.
 
 Side-effect free: nothing is executed, no upper/work dirs are created, no fds are
-opened, and srt's temp settings file is read back and removed. Values of host
+opened, and srt's temp settings file / seatbelt's temp profile are read back and removed (M7.4: the seatbelt
+profile is built in memory and never written; the notes say where a real run would save it). Values of host
 environment variables are never printed (only names); fixed values from
 ``policy.env.set`` / the launch context are shown.
 """
@@ -98,6 +99,33 @@ def render_srt(settings_json: str, argv: Sequence[str],
     return f"# settings.json\n{settings}\n\n# command\n" + " \\\n  ".join(shown)
 
 
+def render_seatbelt(profile: str, argv: Sequence[str],
+                    fixed: Optional[Mapping[str, str]] = None) -> str:
+    """The SBPL profile plus the sandbox-exec command line (env values hidden
+    unless fixed; TMPDIR is shown, it is sb's own private dir)."""
+    fixed = fixed or {}
+    toks = list(argv)
+    shown = []
+    k = 0
+    while k < len(toks):
+        a = toks[k]
+        if a == "-f" and k + 1 < len(toks) and toks[k - 1:k] and toks[k - 1].endswith("sandbox-exec"):
+            shown.append("-f <profile.sb>")
+            k += 2
+        elif a == "env" and toks[k + 1:k + 2] == ["-i"]:
+            shown.append("env -i")
+            k += 2
+            while k < len(toks) and "=" in toks[k] and toks[k].partition("=")[0].isidentifier():
+                name, _, val = toks[k].partition("=")
+                keep = name in fixed or name == "TMPDIR"
+                shown.append(_q(f"{name}={val}") if keep else _q(f"{name}={HIDDEN}"))
+                k += 1
+        else:
+            shown.append(_q(a))
+            k += 1
+    return f"; profile.sb\n{profile.rstrip()}\n\n# command\n" + " \\\n  ".join(shown)
+
+
 def _fixed_env(policy: P.Policy, ctx: Optional[LaunchContext]) -> dict:
     out = dict(ctx.env) if ctx else {}
     out.update(policy.env.set)
@@ -135,18 +163,36 @@ def preview_policy(policy: P.Policy, backend, *, ctx: Optional[LaunchContext] = 
                    env: Optional[Mapping[str, str]] = None) -> Preview:
     """Build the real backend command for ``policy`` and render it.
 
-    ``backend`` is "bwrap"/"srt" or a backend object. Raises BackendError when the
+    ``backend`` is "bwrap"/"srt"/"seatbelt" or a backend object. Raises BackendError when the
     backend cannot honor the policy."""
     from sb import backends, limits as L, seccomp as S
     from sb.backends.bwrap import BwrapBackend
+    from sb.backends.seatbelt import SeatbeltBackend
     from sb.backends.srt import SrtBackend
     if isinstance(backend, str):
-        backend = SrtBackend() if backend == "srt" else BwrapBackend()
+        backend = {"srt": SrtBackend, "seatbelt": lambda: SeatbeltBackend(create_tmp=False, persist=False)
+                   }.get(backend, BwrapBackend)()
     env = dict(os.environ if env is None else env)
     ctx = dataclasses.replace(ctx or placeholder_ctx(policy), preview=True)
     cmd = list(cmd or ["bash"])
     notes = [HOST_NOTE]
     fixed = _fixed_env(policy, ctx)
+    if isinstance(backend, SeatbeltBackend):
+        backend.persist = False   # previews never write the profile (M7.4)
+        try:
+            # seatbelt cannot bind a scratch $HOME: drop the placeholder one
+            # (and the overlay upper dirs: seatbelt has no overlays).
+            argv = backend.build_command(
+                policy, cmd, env=env, instance_dirs=LaunchContext(env=dict(ctx.env)))
+            profile = backend.last_profile_text   # built in memory: previews write nothing
+            saved_as = backend.last_profile_path
+        finally:
+            backend.cleanup()
+        notes.append(f"seatbelt: a real run saves this profile to {saved_as} "
+                     "(plus latest.sb; nothing was written by this preview)")
+        notes.append("seatbelt: no seccomp filter, no sb limits wrapper; pty helper not applied; "
+                     "TMPDIR is a private per-run dir (placeholder shown)")
+        return Preview(render_seatbelt(profile, argv, fixed), notes)
     if isinstance(backend, SrtBackend):
         try:
             argv = backend.build_command(policy, cmd, env=env, instance_dirs=ctx)
@@ -195,7 +241,7 @@ def _fail(e: Exception, policy: Optional[P.Policy], name: str, prog: str) -> int
 
 
 def show(args) -> int:
-    """``sb policy (NAME | -t TEMPLATE) --show {bwrap,srt} [--show-runtime]``."""
+    """``sb policy (NAME | -t TEMPLATE) --show {bwrap,srt,seatbelt} [--show-runtime]``."""
     from sb import instance, templates
     try:
         if args.name:

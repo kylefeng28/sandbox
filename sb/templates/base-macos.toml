@@ -1,0 +1,42 @@
+name = "base-macos"
+description = "macOS defaults on top of base: Homebrew, /usr/local, Command Line Tools (seatbelt)"
+# The seatbelt backend already grants the fixed system subset (dyld, /usr/lib,
+# /System/Library, ...) and the directory-listing literals ("/", every ancestor
+# of $HOME, $HOME, ~/.config, ~/.cache): those are not expressible as path
+# rules.  This template adds the toolchain locations a macOS user's PATH points
+# at.  Every rule is darwin-only, so extending it on Linux is a harmless no-op.
+extends = ["base"]
+backend = "auto"   # seatbelt on macOS
+
+# Homebrew (Apple Silicon); /usr/local covers Intel Homebrew and manual installs.
+# Read-only: the sandbox can run the tools, not modify them.
+[[path]]
+path = "/opt/homebrew"
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "/usr/local"
+mode = "ro"
+platform = "darwin"
+
+[[path]]
+path = "/tmp"
+mode = "rw"
+
+# /usr/bin/git, clang, make, python3 ... are xcode-select shims that exec the real
+# binaries below; without this they fail with "xcrun: error: cannot be used within an App Sandbox".
+[[path]]
+path = "/Library/Developer/CommandLineTools"
+mode = "ro"
+platform = "darwin"
+# Full Xcode, when `xcode-select -p` points at it.
+[[path]]
+path = "/Applications/Xcode.app/Contents/Developer"
+mode = "ro"
+platform = "darwin"
+
+# Text encoding preference read by many processes for correct string handling.
+[[path]]
+path = "~/.CFUserTextEncoding"
+mode = "ro"
+platform = "darwin"

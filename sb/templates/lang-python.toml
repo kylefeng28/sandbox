@@ -12,3 +12,21 @@ mode = "ro"
 [[path]]
 path = "~/.pyenv"
 mode = "ro"
+
+# macOS keeps caches and user-site packages under ~/Library.
+[[path]]
+path = "~/Library/Caches/pip"
+mode = "rw"
+platform = "darwin"
+[[path]]
+path = "~/Library/Caches/uv"
+mode = "rw"
+platform = "darwin"
+[[path]]
+path = "~/Library/Python"        # pip install --user: ~/Library/Python/3.X/{lib,bin}
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "~/.config/uv"
+mode = "ro"
+platform = "darwin"

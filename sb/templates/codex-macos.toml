@@ -1,0 +1,54 @@
+name = "codex-macos"
+description = "codex for macOS (seatbelt)"
+extends = ["base-coding-agent", "base-macos", "git", "ssh"]
+backend = "seatbelt"
+
+# macOS seatbelt can neither overlay nor bind-mount, so the workspace is the
+# host directory itself (rw) instead of base-coding-agent's reviewable overlay.
+[workspace]
+path = "$CWD"
+mode = "rw"
+
+[env]
+set = { PATH = "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" }
+
+[[path]]
+path = "~/.local/bin/codex"
+mode = "ro"
+platform = "darwin"
+
+[[path]]
+path = "~/.codex/packages/standalone/current"
+mode = "ro"
+platform = "darwin"
+
+[[path]]
+path = "~/.codex"
+mode = "rw"
+platform = "darwin"
+
+[[path]]
+path = "~/.codex/auth.json.lock"
+mode = "rw"
+platform = "darwin"
+
+[[path]]
+path = "~/.codex/auth.lock"
+mode = "rw"
+platform = "darwin"
+
+[[path]]
+path = "~/.codex/auth.json"
+mode = "rw"
+platform = "darwin"
+
+[[path]]
+path = "~/.cache/codex"
+mode = "rw"
+platform = "darwin"
+
+# macOS: user-level preferences plist (see codex-macos for the seatbelt variant).
+[[path]]
+path = "~/Library/Preferences/com.openai.codex.plist"
+mode = "ro"
+platform = "darwin"

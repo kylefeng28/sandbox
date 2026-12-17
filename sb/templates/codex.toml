@@ -16,51 +16,75 @@ mode = "ro"
 source = "~/.codex/packages/standalone/current"
 path = "/opt/codex"
 mode = "ro"
+platform = "linux"
 
 [[path]]
 path = "~/.codex"
 mode = "overlay"
+platform = "linux"
 
 [[path]]
 path = "~/.codex/auth.json"
 mode = "file-overlay"
+platform = "linux"
 
 [[path]]
 path = "~/.codex/auth.json.lock"
 mode = "file-overlay"
+platform = "linux"
 
 [[path]]
 path = "~/.codex/auth.lock"
 mode = "file-overlay"
+platform = "linux"
 
 # An overlay alone would still expose host sessions and runtime state.
 [[path]]
 path = "~/.codex/history.jsonl"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/session_index.jsonl"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/sessions"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/archived_sessions"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/shell_snapshots"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/app-server-control"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/app-server-daemon"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/tmp"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/.tmp"
 mode = "deny"
+platform = "linux"
+
 [[path]]
 path = "~/.codex/thread-writer-locks"
 mode = "deny"
+platform = "linux"

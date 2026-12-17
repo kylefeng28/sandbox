@@ -37,7 +37,25 @@ BACKEND_CAPS: dict = {
         "nested": False,
         "path_remap": False,   # srt allows/denies host paths; it cannot mount elsewhere
     },
+    # macOS sandbox-exec + generated SBPL.  Seatbelt can neither overlay nor
+    # bind-mount, so no overlay modes and no remap (both fail closed).
+    "seatbelt": {
+        "modes": {"ro", "rw", "deny"},
+        "roots": {"allowlist", "permissive"},
+        "net": {"none", "full"},
+        "seccomp": False,
+        "rlimits": False,
+        "nested": False,
+        "path_remap": False,
+    },
 }
+
+
+def _seatbelt_overlay_msg(mode: str, path: str) -> str:
+    return (f"seatbelt (macOS) cannot overlay or bind-mount, so it cannot honor "
+            f"{mode!r} for {path}. Use ro/rw rules instead, or keep the overlay in a rule with "
+            'platform = "linux" and give darwin a ro/rw fallback rule, or (for the '
+            "workspace) set the template's [workspace] mode to ro/rw")
 
 
 class ExplainError(ValueError):
@@ -77,6 +95,7 @@ class Explanation:
     unset_notes: list = field(default_factory=list)   # [str] unset provenance for this path
     host_path: Optional[str] = None   # host path backing `path` when it is remapped
     host_rule: Optional[dict] = None  # the mount rule that remaps it
+    inactive_notes: list = field(default_factory=list)   # [str] platform-conditional rules skipped here
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -104,6 +123,8 @@ class Explanation:
         out.append(f"in sandbox:  {self.visibility}")
         for n in self.unset_notes:
             out.append(f"unset:       {n}")
+        for n in self.inactive_notes:
+            out.append(f"inactive:    {n}")
         if self.losers:
             out.append("also matched (lost):")
             for l in self.losers:
@@ -224,6 +245,13 @@ def _unset_notes(policy: P.Policy, path: str) -> list:
     return notes
 
 
+def _inactive_notes(policy: P.Policy, path: str) -> list:
+    """Rules that would cover ``path`` but are for another platform (M7.4)."""
+    return [f"{r.mode} {r.path} from {_layer_label(r.layer)} applies only on "
+            f"{'/'.join(r.platforms)} (this policy was resolved for {policy.platform or '?'})"
+            for r in policy.inactive if P._rule_matches(r.path, path)]
+
+
 # ------------------------------------------------------------------ explain
 
 def explain(policy: P.Policy, path: Union[str, os.PathLike], *,
@@ -286,7 +314,7 @@ def explain(policy: P.Policy, path: Union[str, os.PathLike], *,
         winner=_rule_dict(winner) if winner else None,
         source=source, reason=reason, losers=losers, real_winner=real_win,
         exists_in_sandbox=exists, hidden=hidden, visibility=desc, root=policy.root,
-        unset_notes=_unset_notes(policy, p))
+        unset_notes=_unset_notes(policy, p), inactive_notes=_inactive_notes(policy, p))
 
 
 def explain_host(policy: P.Policy, host_path: Union[str, os.PathLike], *,
@@ -314,6 +342,10 @@ def check_backend(policy: P.Policy, backend_name: str) -> list:
     issues: list = []
     for r in P.effective_rules(policy):
         if r.mode not in caps["modes"]:
+            if name == "seatbelt" and r.mode in P.OVERLAY_MODES:
+                issues.append(Issue("error", "overlay", _seatbelt_overlay_msg(r.mode, r.path),
+                                    f"{r.mode} {r.path}"))
+                continue
             hint = ""
             if r.mode in P.OVERLAY_MODES:
                 hint = "; the rule would be dropped (use the bwrap backend, or ro/rw)"
@@ -323,10 +355,15 @@ def check_backend(policy: P.Policy, backend_name: str) -> list:
     if not caps.get("path_remap", False):
         for r in P.effective_rules(policy):
             if r.remapped:
-                issues.append(Issue("error", "path_remap",
-                                    f"{name} cannot remap paths: {r.src} -> {r.path} "
-                                    "(use the bwrap backend, or mount at the original path)",
-                                    f"{r.mode} {r.path}"))
+                if name == "seatbelt":
+                    msg = (f"seatbelt (macOS) cannot bind-mount, so it cannot remap paths: "
+                           f"{r.mode} {r.src}:{r.path}. Mount the source at its own path "
+                           '(a plain ro/rw rule), or put the remap in a rule with '
+                           'platform = "linux" and give darwin a plain fallback rule')
+                else:
+                    msg = (f"{name} cannot remap paths: {r.src} -> {r.path} "
+                           "(use the bwrap backend, or mount at the original path)")
+                issues.append(Issue("error", "path_remap", msg, f"{r.mode} {r.path}"))
     if policy.root not in caps["roots"]:
         issues.append(Issue("error", "root",
                             f"{name} cannot build a {policy.root!r} root; "
@@ -334,7 +371,8 @@ def check_backend(policy: P.Policy, backend_name: str) -> list:
     if not caps["seccomp"]:
         issues.append(Issue("warn", "seccomp",
                             f"sb's seccomp filter is not applied by {name} "
-                            "(srt manages its own syscall filtering)"))
+                            + ("(seatbelt has no syscall filter)" if name == "seatbelt"
+                               else "(srt manages its own syscall filtering)")))
     lim = {k: v for k, v in asdict(policy.limits).items() if v is not None}
     if lim and not caps["rlimits"]:
         issues.append(Issue("error", "rlimits",

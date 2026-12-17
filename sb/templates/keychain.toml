@@ -1,0 +1,26 @@
+name = "keychain"
+description = "macOS: read/write the user's login keychain (opt-in; for tools that store logins there)"
+# SECURITY TRADE-OFF: the sandbox can read and write ~/Library/Keychains, so a
+# process inside can query/add keychain items it is allowed to by their ACLs and
+# can tamper with the keychain files.  Only add this to templates that really
+# need it (Claude Code's login lives in the keychain, `git credential-osxkeychain`
+# and `security` use it).  TLS verification alone does NOT need this template.
+#
+# Paths only: when a policy has a rule under ~/Library/Keychains the seatbelt
+# backend also grants the Mach services, MDS database and shared memory the
+# Security framework needs (see keychain-access.md / seatbelt._KEYCHAIN_*).
+# On Linux every rule is skipped.
+[[path]]
+path = "~/Library/Keychains"
+mode = "rw"
+platform = "darwin"
+
+[[path]]
+path = "~/Library/Preferences/com.apple.security.plist"
+mode = "ro"
+platform = "darwin"
+
+[[path]]
+path = "/Library/Keychains/System.keychain"
+mode = "ro"
+platform = "darwin"

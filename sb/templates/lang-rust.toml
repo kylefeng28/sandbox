@@ -6,3 +6,13 @@ mode = "rw"
 [[path]]
 path = "~/.rustup"
 mode = "ro"
+
+# macOS: rustc links through the C toolchain (cc -> Command Line Tools / Xcode SDK).
+[[path]]
+path = "/Library/Developer/CommandLineTools"
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "/Applications/Xcode.app/Contents/Developer"
+mode = "ro"
+platform = "darwin"

@@ -385,7 +385,7 @@ def _policy_cmd(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sb", description="Semi-sandboxed environments (bwrap/srt + overlayfs).")
+    p = argparse.ArgumentParser(prog="sb", description="Semi-sandboxed environments (bwrap/seatbelt/srt + overlayfs).")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
 
     def add(name: str, help: str, *, cmd_rest: bool = False):
@@ -400,9 +400,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--workspace", default=None, metavar="SRC[:DST]",
                     help="workspace directory; SRC:DST bind-mounts host SRC at DST in the sandbox")
     sp.add_argument("--net", choices=["none", "full"])
-    sp.add_argument("--backend", choices=["bwrap", "srt", "auto"])
+    sp.add_argument("--backend", choices=["bwrap", "srt", "seatbelt", "auto"])
     sp.add_argument("--dry-run", action="store_true", dest="dry_run",
                     help="print the command that would run (secrets hidden) without running it")
+    sp.add_argument("-v", "--verbose", action="store_true",
+                    help="seatbelt: print where the generated .sb profile was saved")
     sp.set_defaults(func=_run_cmd)
 
     sp = add("template", "manage templates (ls|show|new|edit)")
@@ -418,19 +420,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-t", "--template")
     sp.add_argument("--workspace", default=".", metavar="SRC[:DST]",
                     help="workspace directory; SRC:DST bind-mounts host SRC at DST in the sandbox")
-    sp.add_argument("--backend", choices=["bwrap", "srt"])
+    sp.add_argument("--backend", choices=["bwrap", "srt", "seatbelt"])
     sp.set_defaults(func=_create_cmd)
 
     sp = add("launch", "launch a shell (or REPL) in a sandbox")
     sp.add_argument("name")
     sp.add_argument("--repl", action="store_true")
-    sp.add_argument("--backend", choices=["bwrap", "srt", "auto"], help="override the instance backend")
+    sp.add_argument("-v", "--verbose", action="store_true",
+                    help="seatbelt: print where the generated .sb profile was saved")
+    sp.add_argument("--backend", choices=["bwrap", "srt", "seatbelt", "auto"], help="override the instance backend")
     sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
     sp.set_defaults(func=_launch_cmd)
 
     sp = add("exec", "run a command in a sandbox")
     sp.add_argument("name")
-    sp.add_argument("--backend", choices=["bwrap", "srt", "auto"], help="override the instance backend")
+    sp.add_argument("-v", "--verbose", action="store_true",
+                    help="seatbelt: print where the generated .sb profile was saved")
+    sp.add_argument("--backend", choices=["bwrap", "srt", "seatbelt", "auto"], help="override the instance backend")
     sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
     sp.set_defaults(func=_exec_cmd)
 
@@ -483,11 +489,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="explain a SANDBOX path (reports the host path it maps to)")
     sp.add_argument("--host-path", action="store_true", dest="host_path",
                     help="with --explain: PATH is a HOST path; list every sandbox location exposing it")
-    sp.add_argument("--backend", choices=["bwrap", "srt"])
+    sp.add_argument("--backend", choices=["bwrap", "srt", "seatbelt"])
     sp.add_argument("--check", action="store_true")
     sp.add_argument("--json", action="store_true")
-    sp.add_argument("--show", choices=["bwrap", "srt"],
-                    help="print the bwrap command / srt settings this policy compiles to (command: bash)")
+    sp.add_argument("--show", choices=["bwrap", "srt", "seatbelt"],
+                    help="print the bwrap command / srt settings / seatbelt SBPL profile this policy compiles to (command: bash)")
     sp.add_argument("--show-runtime", action="store_true", dest="show_runtime",
                     help="with --show bwrap: include seccomp/limits layers")
     sp.add_argument("--workspace", default=None, metavar="SRC[:DST]",
@@ -562,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return 2
+    if getattr(args, "verbose", False):
+        os.environ["SB_VERBOSE"] = "1"   # read by the seatbelt backend (profile path)
     return args.func(args)
 
 

@@ -60,6 +60,7 @@ sb allow agent ~/data:/data --ro              # host ~/data appears at /data
 ```sh
 sb policy -t untrusted --show bwrap     # the bwrap command (env values hidden)
 sb policy agent --show srt              # srt settings JSON; errors if srt can't honor the policy
+sb policy agent --show seatbelt         # macOS: the SBPL profile plus the sandbox-exec command
 sb run -t untrusted --dry-run -- make   # exact command `sb run` would exec, without running it
 ```
 Output is specific to this host (`@PATH`, symlinks, existing paths); add `--show-runtime` for seccomp/limits layers.
@@ -101,7 +102,7 @@ sb policy agent --explain ~/.ssh/id_ed25519   # which rule decided, and from whi
 ```
 usage: sb [-h] COMMAND ...
 
-Semi-sandboxed environments (bwrap/srt + overlayfs).
+Semi-sandboxed environments (bwrap/seatbelt/srt + overlayfs).
 
 positional arguments:
   COMMAND
@@ -136,15 +137,15 @@ positional arguments:
 Per-command help: `sb COMMAND --help`. Key ones:
 
 ```
-sb run [-t TEMPLATE] [--workspace SRC[:DST]] [--net {none,full}] [--backend {bwrap,srt,auto}] [--dry-run] -- CMD...
-sb create NAME -t TEMPLATE [--workspace SRC[:DST]] [--backend {bwrap,srt}]
-sb launch NAME [--repl] [--backend {bwrap,srt,auto}] [-- CMD...]
-sb exec NAME [--backend {bwrap,srt,auto}] -- CMD...
+sb run [-t TEMPLATE] [--workspace SRC[:DST]] [--net {none,full}] [--backend {bwrap,seatbelt,srt,auto}] [--dry-run] [-v] -- CMD...
+sb create NAME -t TEMPLATE [--workspace SRC[:DST]] [--backend {bwrap,seatbelt,srt}]
+sb launch NAME [--repl] [-v] [--backend {bwrap,seatbelt,srt,auto}] [-- CMD...]
+sb exec NAME [-v] [--backend {bwrap,seatbelt,srt,auto}] -- CMD...
 sb allow NAME (PATH | SRC:DST) [--ro | --rw | --overlay]
 sb diff NAME [--stat] [--include-non-workspace]
 sb commit NAME [PATHS...] [--include-non-workspace] [--allow-flagged] [--force] [--include-ignored]
 sb git-fetch NAME [--wip] [--dry-run]
-sb policy [NAME | -t TEMPLATE] [--explain PATH] [--backend {bwrap,srt} --check] [--json] [--show {bwrap,srt} [--show-runtime] [--workspace SRC[:DST]]]
+sb policy [NAME | -t TEMPLATE] [--explain PATH] [--backend {bwrap,seatbelt,srt} --check] [--json] [--show {bwrap,seatbelt,srt} [--show-runtime] [--workspace SRC[:DST]]]
 sb unset NAME PATH [--recursive]
 sb template [ls|show|new|edit] [NAME] [--resolved] [--extends A,B] [--from NAME]
 ```
@@ -190,12 +191,15 @@ Full syntax, path modes, tokens, `unset`, env and limits: [docs/TEMPLATES.md](do
 - Linux with unprivileged user namespaces, kernel 5.11+, and `bwrap` 0.11+ (needed for overlay support). `sb doctor` checks all of this.
 - Python 3.11+. No Python dependencies.
 - Optional: `git` (git workspaces), `strace` (`sb learn`), `srt` ([sandbox-runtime](https://github.com/anthropics/sandbox-runtime), alternative backend), `systemd-run --user` (resource limits).
-- macOS: only the `srt` backend is intended to work, and it has not been tested. There is no overlayfs on macOS.
+- macOS: the native `seatbelt` backend (`/usr/bin/sandbox-exec` with a generated SBPL profile) is what `--backend auto` picks. It supports ro/rw/deny rules, allowlist and permissive roots, and net `none`/`full`. Seatbelt can neither overlay nor bind-mount, so `overlay`, `file-overlay`, `tmp-overlay` and `tmp-file-overlay` rules (including a workspace in one of those modes), path remapping (`SRC:DST`), `[limits]` and the seccomp filter are not supported: sb fails with an error that names the rule instead of weakening the policy (`sb run`, `sb policy --check`/`--explain`/`--show seatbelt`, `--dry-run`, `sb create` and `--backend auto` all report it). On macOS use `ro`/`rw` rules (for the workspace, a `rw` or `ro` mode), or keep the overlay in a rule with `platform = "linux"` and add a darwin fallback rule. `srt` stays selectable with `--backend srt`. There is no overlayfs on macOS.
+  - **Defaults (M7.4).** The profile is `(deny default)` plus the minimum system subset, and directory-listing grants written as `(allow file-read* (literal DIR))` for `/`, every ancestor of `$HOME`, `$HOME`, `~/.config`, `~/.cache` and every ancestor of the workspace. `literal` lets tools `readdir()` those directories (Claude Code lists every ancestor of its cwd at startup) but grants no read of anything inside them: `ls ~` works, `cat ~/some-file` fails unless a rule names it. Templates add the toolchain locations: `base-macos` (Homebrew, `/usr/local`, Command Line Tools), and `git`, `ssh`, `lang-python`, `lang-node`, `lang-rust`, `codex` carry `platform = "darwin"` rules for `~/Library/...`. Use `claude-macos` / `codex-macos` for the agents and add `keychain` only where a login really lives in the macOS Keychain. See [docs/TEMPLATES.md](docs/TEMPLATES.md#platform-conditional-rules).
+  - **Generated profiles are kept for debugging** in `$XDG_DATA_HOME/sb/profiles/` (default `~/.local/share/sb/profiles/`) as `<name>-<time>-<hash>.sb`, with `latest.sb` pointing at the newest and the newest 20 kept. `sb run -v` prints the path, `sb doctor` shows the directory, and `--dry-run` / `sb policy --show seatbelt` write nothing but say where the file would go. To see what a profile denied: `/usr/bin/log stream --style compact --predicate 'eventMessage CONTAINS "Sandbox:" AND eventMessage CONTAINS "deny("'`.
 
 ## Limits to know about
 
 - This is a semi-sandbox. The kernel is shared, so it does not stop a kernel exploit. Use a VM for hostile code.
 - Network is `none` or `full`. There is no domain allowlist yet.
+- `seatbelt` (macOS) cannot do overlays, `SRC:DST` remaps or resource limits (policies that need them are rejected); it cannot hide file existence/metadata (`stat` works everywhere) or give a private `/tmp` (each run gets a private `$TMPDIR` instead).
 - The `srt` backend can't do overlays, allowlist roots, `net full` or resource limits, and fails with an error instead of silently weakening the policy.
 
 <a id="git-workspaces"></a>

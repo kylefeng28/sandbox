@@ -4,7 +4,7 @@ Tracking doc for subagents. See [`DESIGN.md`](DESIGN.md) for the full design.
 
 **Conventions**
 
-- Status: `[ ]` todo, `[~]` in progress, `[x]` done. Update this file in the same change as the work.
+- Status: `[ ]` todo, `[~]` in progress, `[x]` done, `[-]` removed or superseded. Update this file in the same change as the work.
 - Each task has an ID, an owner area (the files it may touch), and acceptance criteria. Stay in your owner area to avoid merge conflicts between parallel agents.
 - Python 3.11+, stdlib only. Run tests with `uv run python -m unittest discover -s tests` (or `python3 -m unittest`).
 - Integration tests must skip cleanly when `bwrap` or unprivileged userns is unavailable.
@@ -88,19 +88,33 @@ Semantics are specified in DESIGN §13 (file-kind table, base-stability and gc c
 |---|---|---|---|---|
 | M6.4 | [x] | Preview what a policy compiles to: `sb policy (-t TEMPLATE \| NAME) --show bwrap\|srt` prints the bwrap command (shell-quoted, one flag group per line) or the srt settings JSON, and `sb run --dry-run` prints the exact command that would run (workspace and `--net` overrides applied). The preview has no side effects (no upper/work dirs created, no temp files left behind, nothing executed), shows names but never values of allowed env vars, and says which run-time layers are omitted (seccomp fd, limits wrapper, pty helper) or includes them. Output depends on this host (`@PATH`, symlinks, which paths exist, expanded globs) and says so. | `sb/preview.py`, `sb/cli.py` (the `policy` and `run` args and handlers only), `sb/runner.py` (dry-run hook only), `tests/test_preview.py`, `README.md` (one short example) | Golden tests for bwrap output and srt JSON, no leftover files after a run, a template that srt cannot honor reports why instead of printing a partial config. |
 
+## M7: native macOS
+
+### M7.1 / M7.2
+
+| ID | Status | Task | Owner files | Acceptance |
+|---|---|---|---|---|
+| M7.1 | [x] | Native seatbelt backend: Policy IR → SBPL profile run via `/usr/bin/sandbox-exec -f` as a child process (exit code `128+N`, temp profile and per-run `$TMPDIR` cleaned up). `(deny default)`, system paths to exec binaries, allowlist and permissive roots, ro/rw/deny (deepest wins, subpath/literal/regex, realpath also covered), net none/full, env scrubbing like bwrap. Fails closed on remapped rules, overlay modes, limits and seccomp. `auto` picks seatbelt on macOS; `srt` stays explicit. `sb policy --show seatbelt` and `sb run --dry-run --backend seatbelt` print the profile and argv. `sb doctor` probes `sandbox-exec`. | `sb/backends/seatbelt.py`, `sb/backends/__init__.py`, `sb/explain.py` (caps), `sb/preview.py`, `sb/runner.py`, `sb/launch.py`, `sb/doctor.py`, `sb/cli.py` (choices only), `tests/test_seatbelt.py` | Golden SBPL tests on any platform; real `sandbox-exec` tests on darwin (ls under `base`, write outside blocked, deny blocks reads, net none blocks). |
+| M7.2 | [-] | **Removed (superseded).** Clone overlay on macOS was implemented (APFS clone wired into the seatbelt backend, `SB_OVERLAY_MAP`, `sb diff`/`commit`/`reset` through the clone) and then removed: seatbelt cannot bind-mount, so the sandbox never saw the clone at the rule path and the emulation was too hacky. Replaced by failing closed: overlay modes (workspace included) and `SRC:DST` remaps are errors on seatbelt, with a message that suggests `ro`/`rw` or a `platform = "linux"` rule plus a darwin fallback. `claude-macos` and `codex-macos` set the workspace to `rw`. `sb/backends/clone.py` is back to its unwired M4.3 form. | `sb/backends/seatbelt.py`, `sb/explain.py`, `tests/test_seatbelt_overlay.py` | Every overlay mode is rejected on seatbelt and accepted by bwrap. |
+
+### M7.4: sane macOS defaults
+
+| ID | Status | Task | Owner files | Acceptance |
+|---|---|---|---|---|
+| M7.4 | [x] | Seatbelt base profile ported from agent-safehouse (system subset, `/dev`, mach, same-sandbox signals, every grant commented); directory-listing `literal` grants on `/`, `$HOME` ancestors, `$HOME`, `~/.config`, `~/.cache`, and workspace ancestors (no walking or hiding of `$HOME`; replaces the reverted M7.3); keychain IPC when a rule opens `~/Library/Keychains`. Per-entry `platform = ...` on `[[path]]` (merge/unset/explain/preview/snapshot aware). New `base-macos`, `ssh`, `keychain`, `claude-macos`, `codex-macos`; darwin rules in `git`, `lang-*`, `codex`. Generated profiles persisted to `$XDG_DATA_HOME/sb/profiles/` (`latest.sb`, newest 20 kept, `-v`, `sb doctor`); previews write nothing. | `sb/backends/seatbelt.py`, `sb/policy.py`, `sb/explain.py`, `sb/preview.py`, `sb/doctor.py`, `sb/cli.py` (`-v` only), `sb/templates/*.toml`, `tests/test_seatbelt_defaults.py` | `ls /` and `ls ~` work but `cat ~/unlisted` fails; `~/.config` lists but `~/.config/secret` is unreadable; git/ssh paths per template; every cwd ancestor is listable; profile persisted and pruned; dry-run writes nothing. |
+
 ## Later (not scheduled)
 
 - **Frozen private lower for git workspaces** (refinement of the item below, builds on M6): a materialized snapshot of the tracked tree (from `git clone --local`, which hardlinks objects and so survives host `gc`, or a bundle across filesystems; optionally overlaid with the host's current dirty state, or HEAD only for `--clean`) used as the overlay's read-only lower, bind-mounted at the real workspace path. Retires the branch-switch warning and hook for that mode. Not implemented.
 - **Materialized checkout and `--clean` for git workspaces** (backlog, do not implement yet): private git dir with the real object store as a read-only alternate, fixed base commit, worktree bind-mounted at the real workspace path, `--clean` (no untracked/ignored files), `--ignored=cow|snapshot|none`, and carrying uncommitted tracked changes in via `git stash create`. Needs source-differs-from-destination bind mounts with deny rules projected through remaps. See DESIGN §13 "Backlog".
 - Bind mounts where the sandbox path differs from the host path (`SRC:DEST`)
 - Network `proxy` mode (domain allowlist, srt-style)
-- Native seatbelt backend
 - FUSE powerbox
 - Rust rewrite of hot paths
 
 ## Known gaps
 
-- **macOS is untested.** The srt path and the `clonefile` overlay emulation (`sb/backends/clone.py`) are only exercised on Linux or through mocks. The clone overlay is not wired into backend selection yet.
+- **macOS:** the seatbelt backend (M7.1, M7.4) is tested on real macOS. The M7.2 APFS-clone overlay emulation was removed: seatbelt can neither overlay nor bind-mount, so overlay modes (workspace included) and `SRC:DST` remaps fail closed with an error; templates need `ro`/`rw` or `platform = "linux"` overlay rules plus a darwin fallback (`claude-macos`/`codex-macos` use a `rw` workspace). `coding-agent`, `untrusted` and `opencode` (overlay workspace or overlay rules) are therefore not usable on seatbelt. Seatbelt limitations: `stat`/path traversal is allowed everywhere, no private `/tmp` (private `$TMPDIR` instead), no seccomp, no `[limits]`, no `SRC:DST` remap, and the mach-service allowlist was tuned against basic tools, git, ssh, curl, python, node and `security` only (some programs may need more; see the README for how to read sandbox denials). M7.4 additions: `$HOME`, its ancestors, `~/.config` and `~/.cache` are *listable* (names visible, contents not); setuid binaries such as `/bin/ps` cannot be exec'd; the SSH agent socket and `SSH_AUTH_SOCK` are not wired up by the `ssh` template; the `keychain` template exposes the whole login keychain; `claude`/`codex` need the `*-macos` variants because `claude.toml` and `codex.toml` select bwrap or use remaps and file overlays; `coding-agent` and `opencode` have no macOS variant yet; the `platform` key covers `[[path]]` only (not `[env]`, `[net]`, `backend`); `claude-macos` was only run as `claude --version`, no interactive login or API call was tried. The srt path on macOS is untested.
 - **`sb learn`** has only run against hand-written strace fixtures (`strace` was not installed during development).
 - **Deletes through the overlay** (whiteouts) are covered by unit tests, but were not exercised through the real CLI in the end-to-end review.
 - **Interactive job control** (Ctrl-Z, `fg`) in `sb launch` was not tested by hand; the pty tests cover controlling-tty, window size, input and exit codes via `sb run`. `tty` prints `/dev/console` inside the sandbox (separate devpts).

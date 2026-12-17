@@ -44,6 +44,7 @@ from sb import ptybridge
 from sb import seccomp as S
 from sb.backends.base import BackendError, LaunchContext, rule_id
 from sb.backends.bwrap import BwrapBackend, file_inputs
+from sb.backends.seatbelt import SeatbeltBackend
 from sb.backends.srt import SrtBackend
 
 
@@ -191,13 +192,15 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
                  backend: Optional[str] = None) -> int:
     """Run ``cmd`` in instance ``name``; returns the exit code.
 
-    ``backend`` overrides the policy's ``backend`` field (bwrap|srt|auto)."""
+    ``backend`` overrides the policy's ``backend`` field (bwrap|srt|seatbelt|auto)."""
     inst = I.load(name)
     pol0 = inst.policy()
     _warn_drift(inst)
     real = backends.resolve_name(backend or pol0.backend, pol0)
     if real == "srt":
-        return _run_instance_srt(inst, cmd, env, cwd)
+        return _run_instance_child(SrtBackend(), inst, cmd, env, cwd)
+    if real == "seatbelt":
+        return _run_instance_child(SeatbeltBackend(profile_label=inst.name), inst, cmd, env, cwd)
     sfd, popen_kw = S.setup(pol0)
     use_pty = ptybridge.have_tty()
     if use_pty:  # M1.7: own pty + ctty helper instead of the user's real tty
@@ -244,8 +247,8 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
     return rc
 
 
-def _run_instance_srt(inst: I.Instance, cmd: Sequence[str], env, cwd: Optional[str]) -> int:
-    be = SrtBackend()
+def _run_instance_child(be, inst: I.Instance, cmd: Sequence[str], env, cwd: Optional[str]) -> int:
+    """srt / seatbelt: run as a child so the temp settings/profile can be cleaned up."""
     try:
         argv, pol, _ = prepare(inst, cmd, env, cwd=cwd, backend=be)
         if shutil.which(argv[0]) is None:

@@ -2,7 +2,7 @@
 
 A tool for running agents, harnesses and untrusted programs in a **semi-sandboxed environment** on Linux (first) and macOS (later), without VMs or containers. It manages bubblewrap, overlayfs and (optionally) Anthropic's sandbox-runtime (`srt`) for you, with presets, per-instance state and dynamic policy changes.
 
-> **Status:** M0–M4 implemented on Linux (bwrap and srt backends); see [`TASKS.md`](TASKS.md). Not yet verified on real macOS, and `sb learn` has only been tested against fixture traces because `strace` was unavailable. Known gaps are listed in [`TASKS.md`](TASKS.md#known-gaps).
+> **Status:** M0–M4 implemented on Linux (bwrap and srt backends; native seatbelt backend for macOS added in M7.1); see [`TASKS.md`](TASKS.md). The seatbelt backend is tested on real macOS, and `sb learn` has only been tested against fixture traces because `strace` was unavailable. Known gaps are listed in [`TASKS.md`](TASKS.md#known-gaps).
 
 ## 1. Goals and non-goals
 
@@ -13,7 +13,7 @@ A tool for running agents, harnesses and untrusted programs in a **semi-sandboxe
 - Reusable **templates** (presets) and named **instances** with their own overlay state.
 - Safe workflow for untrusted code: run it, `sb diff` what it touched, then `sb commit` or `sb reset`.
 - Change policy while working (allow or deny paths, toggle network) without losing state.
-- Two backends behind one policy model: **native bwrap** and **srt**.
+- Backends behind one policy model: **native bwrap** (Linux), **native seatbelt** (macOS) and **srt**.
 
 **Non-goals**
 
@@ -39,26 +39,37 @@ Policy IR  (list of PathRule, NetPolicy, EnvPolicy, Limits)
    │
    ├──► BwrapBackend   → bwrap argv   (Linux, native, supports overlay)
    ├──► SrtBackend     → srt settings.json + `srt -- cmd`   (Linux + macOS)
-   └──► (later) SeatbeltBackend → SBPL profile
+   └──► SeatbeltBackend → SBPL profile + `sandbox-exec -f`   (macOS, native)
 ```
 
 ### Backend capability matrix
 
-| Capability | bwrap (native) | srt | seatbelt (later) |
+| Capability | bwrap (native) | srt | seatbelt (macOS, native) |
 |---|---|---|---|
 | ro / rw bind | yes | yes (allowRead / allowWrite) | yes |
 | deny paths | yes (mask) | yes (denyRead) | yes |
-| overlay / tmp-overlay | **yes** (bwrap ≥ 0.11) | no, emulated with a clone and diff, or unsupported | no, APFS `clonefile` copy |
-| allowlist root | yes | no | partial |
+| overlay / tmp-overlay | **yes** (bwrap ≥ 0.11) | no | **no** (seatbelt can neither overlay nor bind-mount; fails closed with an error naming the rule, see section 4) |
+| allowlist root | yes | no | yes (reads denied by default; `stat`/path traversal is still allowed everywhere) |
+| path remap (`SRC:DST`) | yes | no (fails closed) | no (fails closed; no mount namespace) |
 | network `none` | yes (`--unshare-net`) | yes (empty `allowedDomains`) | yes |
-| network `full` | yes | **no**: srt's schema rejects wildcard domains, only an explicit domain list works (not expressible in a policy; refused) | yes |
+| network `full` | yes | **no**: srt's schema rejects wildcard domains, only an explicit domain list works (not expressible in a policy; refused) | yes (`(allow network*)`) |
 | sb seccomp filter | yes | no (srt applies its own filtering) | no |
-| `[limits]` (memory/tasks/timeout) | yes | **no**: error (refused rather than run unlimited) | no |
-| `nested = true` | yes | ignored, warns only | no |
+| `[limits]` (memory/tasks/timeout) | yes | **no**: error (refused rather than run unlimited) | **no**: error (same) |
+| `nested = true` | yes | ignored, warns only | ignored, warns only |
 
-`backend = "auto"` (also `--backend auto`) picks **bwrap** on Linux when `bwrap` works, and **srt** on macOS. If `auto` lands on srt and the policy uses overlay, an allowlist root or limits, selection fails with an explicit error instead of degrading silently. srt cannot be `execvp`'d (its settings file needs cleanup), so sb runs it as a child process and propagates the exit code (`128+N` for signal `N`).
+`backend = "auto"` (also `--backend auto`) picks **bwrap** on Linux when `bwrap` works, and **seatbelt** on macOS (`/usr/bin/sandbox-exec` must exist). srt stays selectable explicitly (`--backend srt`). If `auto` lands on seatbelt and the policy uses overlay, remapped paths or limits, selection fails with an explicit error instead of degrading silently. srt and seatbelt cannot be `execvp`'d (their temp settings/profile and temp dir need cleanup), so sb runs them as child processes and propagates the exit code (`128+N` for signal `N`).
 
-Where a backend cannot honor a rule, the compiler must **fail closed with a clear message**. It never silently drops a rule. `sb policy NAME --backend srt --check` lists what would be lost.
+**Seatbelt compilation.** The profile is `(deny default)` plus fixed process/sysctl/mach allowances and read-only system paths needed to exec binaries (`/usr/lib`, `/System/Library`, `/bin`, `/usr/bin`, dyld cache, a few `/dev` nodes and `/etc` files). SBPL is last-match-wins, so path rules are emitted shallow to deep and the deepest rule wins like in sb; glob denies are regexes emitted last. Rules use `subpath` (directories, or paths that do not exist yet), `literal` (existing files) and `regex` (globs), and both a rule path and its `realpath` are covered (seatbelt matches resolved paths). Limitations: `stat`/path traversal is allowed everywhere (file contents are protected, existence is not hidden); there is no private `/tmp` (each run gets a private rw `$TMPDIR`, removed afterwards); no seccomp filter or `[limits]`; no mount namespace, so a rule with `source != path` fails closed, and so does every overlay mode (`overlay`, `file-overlay`, `tmp-overlay`, `tmp-file-overlay`, workspace included): `check_backend` reports an error that names the rule and suggests `ro`/`rw`, or a `platform = "linux"` rule plus a darwin fallback. `sandbox-exec` is deprecated by Apple but still ships.
+
+**Seatbelt base profile (M7.4).** Adapted from the agent-safehouse defaults; every grant carries a `; why` comment in the emitted profile. Beyond the process/mach/sysctl basics it grants only a *subset* of `/System` (`/System/Library`, Preboot, Cryptexes) and `/Library` (Apple, Frameworks, a few preference files), the `/dev` nodes, and selected `/private/etc` files. Toolchain locations (`/opt/homebrew`, `/usr/local`, Command Line Tools) are template rules (`base-macos`), not compiled in.
+
+*Directory listings by `literal`.* Many tools `readdir()` directories they have no business reading: Claude Code lists every ancestor of its cwd at startup and blanks `PATH` when it cannot, XDG-aware tools probe `~/.config` and `~/.cache`. The profile therefore emits `(allow file-read* (literal DIR))` for `/`, `/private`, `/private/var`, `/private/etc`, `/etc`, `/var`, `/dev`, every ancestor of `$HOME`, `$HOME`, `~/.config`, `~/.cache`, and every ancestor of the workspace. A `literal` filter matches the directory entry only, so the directory can be listed (names visible) while nothing inside it becomes readable: `ls ~` works and `cat ~/note.txt` fails unless a rule names it. `~/.local` and `~/.local/share` get no grant because `stat` is already global and is all that probing needs. This replaces the reverted M7.3 `home = "ro-hidden"` approach: nothing walks, snapshots or hides `$HOME`. The listing block is emitted *before* the path rules, so a `deny` rule over a directory still wins. SBPL gotcha: a rule naming a specific operation (`file-read-metadata`, `file-read-data`) beats one naming the wildcard `file-read*` regardless of order, so the global metadata allow never fights the `file-read*` ro/rw/deny rules.
+
+*Keychain.* When a rule under `~/Library/Keychains` exists (the opt-in `keychain` template), the backend also grants the Security framework's Mach services, the MDS database, the per-user `mds` cache dir, `com.apple.security` preferences and the `AppleDatabaseChanged` shm segment (see `keychain-access.md`). Verified with a scratch keychain: `security find-generic-password` and `add-generic-password` work inside the sandbox; without the rule they fail.
+
+*Saved profiles.* `sandbox-exec -f` runs from a persisted file, `$XDG_DATA_HOME/sb/profiles/<template-or-instance>-<YYYYmmdd-HHMMSS>-<sha8>.sb` (0600, dir 0700), with a `latest.sb` symlink; the newest 20 are kept. Cleanup removes the temp dirs, not the profile. `--dry-run`, `policy --show` and any preview build the profile in memory and write nothing; they print the path a real run would use. `sb run/launch/exec -v` and `sb doctor` show where profiles go.
+
+Where a backend cannot honor a rule, the compiler must **fail closed with a clear message**. It never silently drops a rule. `sb policy NAME --backend srt|seatbelt --check` lists what would be lost.
 
 ## 3. Path modes (the policy vocabulary)
 
@@ -122,7 +133,7 @@ Templates live in `~/.config/sb/templates/*.toml`, with built-ins shipped in the
   - redirects, if present
 - `upper` and `work` must be on the same filesystem and must not be on an overlayfs.
 - **Modifying the lower dir while mounted is undefined behavior.** `commit` therefore checks that each lower file's mtime and size are unchanged since launch and reports conflicts. If you keep editing the workspace on the host, use a reflink snapshot instead of an overlay.
-- **macOS has no overlayfs.** The substitute is an APFS `clonefile` copy plus diff and merge, with the same CLI semantics.
+- **macOS has no overlayfs and seatbelt cannot bind-mount.** There is no emulation (an APFS `clonefile` emulation was previously tried in M7.2 and removed). On seatbelt every overlay mode (`overlay`, `file-overlay`, `tmp-overlay`, `tmp-file-overlay`, workspace included) and every `SRC:DST` remap is an error-severity issue in `explain.check_backend`, so `sb run`, `sb policy --check`/`--explain`/`--show seatbelt`, `--dry-run`, `sb create` and `--backend auto` fail with a message that names the rule and mode and suggests `ro`/`rw` rules, a `platform = "linux"` rule for the overlay plus a darwin fallback, or a different workspace mode. `sb/backends/clone.py` (M4.3) is a standalone, unwired helper kept as it was before M7.2.
 
 ## 5. Gotchas to handle
 
@@ -172,7 +183,7 @@ Layered TOML. Example template, `~/.config/sb/templates/my-sandbox.toml`:
 
 ```toml
 name    = "my-sandbox"
-extends = ["base", "lang-python", "deny-secrets"]
+extends = ["base", "claude", "lang-python", "deny-secrets"]
 backend = "bwrap"            # bwrap | srt | auto
 root    = "permissive"       # allowlist | permissive
 
@@ -219,14 +230,14 @@ Built-in presets:
 ```
 sb run -t untrusted -- ./thing        # one-shot, ephemeral (the most common)
 sb template ls | show | new | edit
-sb create NAME [-t TEMPLATE] [--workspace .] [--backend bwrap|srt]
+sb create NAME [-t TEMPLATE] [--workspace .] [--backend bwrap|srt|seatbelt]
 sb launch NAME [--repl] [-- cmd]      # default: a shell
 sb exec NAME -- cmd
 sb ps | status [NAME]
 sb allow NAME PATH [--ro|--rw|--overlay]
 sb deny  NAME PATH
 sb net   NAME none|full
-sb policy NAME [--explain PATH] [--backend srt --check]
+sb policy NAME [--explain PATH] [--backend srt|seatbelt --check]
 sb diff NAME [--stat]
 sb commit NAME [PATHS...] [--allow-flagged]   # flagged files need a TTY prompt or --allow-flagged; --yes never covers them
 sb reset NAME [PATHS...]
@@ -250,7 +261,7 @@ sb/
   __init__.py  __main__.py  cli.py
   policy.py     # TOML load, extends, token expansion, IR dataclasses, precedence
   resolve.py    # PATH symlink resolution, glob expansion
-  backends/{base,bwrap,srt}.py
+  backends/{base,bwrap,srt,seatbelt,clone}.py
   instance.py   # create/state/paths/overrides/fork/rebase
   overlay.py    # upperdir walking, whiteouts, diff, commit, reset
   doctor.py  repl.py  learn.py

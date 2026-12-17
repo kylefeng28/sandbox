@@ -28,16 +28,44 @@ mode = "ro"
 path = "~/.config/git/attributes"
 mode = "ro"
 
-# Let package managers take locks and populate caches without modifying the host.
+# On Linux, let package managers take locks and populate caches without modifying the host.
+# macOS seatbelt has no overlay mode, so allow rw access.
 [[path]]
 path = "~/.cache/uv"
-mode = "tmp-overlay"
+mode = "overlay"
+platform = "linux"
+
+[[path]]
+path = "~/.cache/uv"
+mode = "rw"
+platform = "darwin"
+
 [[path]]
 path = "~/.cargo/registry"
-mode = "tmp-overlay"
+mode = "overlay"
+platform = "linux"
+
+[[path]]
+path = "~/.cargo/registry"
+mode = "rw"
+platform = "darwin"
+
 [[path]]
 path = "~/.cargo/git"
-mode = "tmp-overlay"
+mode = "overlay"
+platform = "linux"
+
+[[path]]
+path = "~/.cargo/git"
+mode = "rw"
+platform = "darwin"
+
 [[path]]
 path = "~/.npm/_cacache"
-mode = "tmp-overlay"
+mode = "overlay"
+platform = "linux"
+
+[[path]]
+path = "~/.npm/_cacache"
+mode = "rw"
+platform = "darwin"

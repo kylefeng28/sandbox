@@ -2,38 +2,50 @@ name = "claude"
 description = "Claude with instance-local settings, skills, plugins and host login"
 extends = ["base-coding-agent"]
 
+# Linux only: bwrap can bind-mount the binary at a different path.
 [[path]]
 source = "~/.local/bin/claude"
 path = "/agent-bin/claude"
 mode = "ro"
+platform = "linux"
 
+# Linux only: bwrap supports overlays, so settings and state are instance-local.
 [[path]]
 path = "~/.claude.json"
 mode = "file-overlay"
+platform = "linux"
 
 [[path]]
 path = "~/.claude"
 mode = "overlay"
+platform = "linux"
 
 # An overlay would still expose host sessions and runtime state.
 [[path]]
 path = "~/.claude/history.jsonl"
 mode = "deny"
+platform = "linux"
 [[path]]
 path = "~/.claude/projects"
 mode = "deny"
+platform = "linux"
 [[path]]
 path = "~/.claude/sessions"
 mode = "deny"
+platform = "linux"
 [[path]]
 path = "~/.claude/session-env"
 mode = "deny"
+platform = "linux"
 [[path]]
 path = "~/.claude/shell-snapshots"
 mode = "deny"
+platform = "linux"
 [[path]]
 path = "~/.claude/file-history"
 mode = "deny"
+platform = "linux"
 [[path]]
 path = "~/.claude/backups"
 mode = "deny"
+platform = "linux"

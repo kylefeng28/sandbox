@@ -1,0 +1,65 @@
+name = "claude-macos"
+description = "claude for macOS (seatbelt): tools on PATH, Homebrew/CLT, keychain login, ~/Library paths"
+extends = ["claude", "base-macos", "git", "ssh", "keychain"]
+backend = "seatbelt"
+
+[env]
+set = { PATH = "/opt/homebrew/bin:~/.local/bin:/usr/local/bin:/usr/bin:/bin" }
+
+# macOS seatbelt can neither overlay nor bind-mount, so the workspace is the
+# host directory itself (rw) instead of base-coding-agent's reviewable overlay.
+[workspace]
+path = "$CWD"
+mode = "rw"
+
+# macOS seatbelt cannot bind-mount, so the binary stays at its own path.
+[[path]]
+path = "~/.local/bin/claude"
+mode = "ro"
+platform = "darwin"
+
+# macOS seatbelt has no overlay mode: fall back to the host files.
+[[path]]
+path = "~/.claude.json"
+mode = "ro"
+platform = "darwin"
+
+[[path]]
+path = "~/.claude"
+mode = "rw"
+platform = "darwin"
+
+# Claude Code reads/writes its own XDG-style dirs (installer-managed binary versions
+# live in ~/.local/share/claude/versions, reached through the ~/.local/bin/claude link).
+[[path]]
+path = "~/.cache/claude"
+mode = "rw"
+platform = "darwin"
+[[path]]
+path = "~/.config/claude"
+mode = "rw"
+platform = "darwin"
+[[path]]
+path = "~/.local/state/claude"
+mode = "rw"
+platform = "darwin"
+[[path]]
+path = "~/.local/share/claude"
+mode = "ro"
+platform = "darwin"
+[[path]]
+path = "~/Library/Caches/claude-cli-nodejs"
+mode = "rw"
+platform = "darwin"
+
+# Organization-managed settings / MCP config (read-only by definition).
+[[path]]
+path = "/Library/Application Support/ClaudeCode"
+mode = "ro"
+platform = "darwin"
+
+# Claude Desktop's MCP server list, imported by `claude mcp add-from-claude-desktop`.
+[[path]]
+path = "~/Library/Application Support/Claude/claude_desktop_config.json"
+mode = "ro"
+platform = "darwin"

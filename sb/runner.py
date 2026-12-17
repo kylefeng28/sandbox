@@ -1,6 +1,7 @@
 """One-shot ``sb run``: load a template, compile it with the chosen backend, exec.
 
-bwrap is ``execvp``'d; srt runs as a child process (settings file cleaned up after).
+bwrap is ``execvp``'d; srt and seatbelt run as child processes (temp settings/profile
+cleaned up after).
 
 Overlay choice: a one-shot run has no instance and nothing to ``diff``/``commit``
 afterwards, so persistent directory and file overlays become temporary. No state dir is created, so the process can be ``execvp``'d directly
@@ -22,6 +23,7 @@ from sb import seccomp as S
 from sb import templates
 from sb.backends.base import BackendError, LaunchContext
 from sb.backends.bwrap import BwrapBackend, file_inputs
+from sb.backends.seatbelt import SeatbeltBackend
 from sb.backends.srt import SrtBackend
 
 
@@ -78,7 +80,9 @@ def run(args) -> int:
             from sb import preview
             return preview.dry_run(pol, name, cmd)
         if name == "srt":
-            return _run_srt(pol, cmd, env)
+            return _run_child_backend(SrtBackend(), pol, cmd, env)
+        if name == "seatbelt":
+            return _run_child_backend(SeatbeltBackend(), pol, cmd, env)
         use_pty = ptybridge.have_tty()  # M1.7: own pty + ctty helper
         if use_pty:
             cmd = ptybridge.wrap_command(cmd, env)
@@ -106,9 +110,9 @@ def run(args) -> int:
         return 127
 
 
-def _run_srt(pol: P.Policy, cmd: Sequence[str], env: Mapping[str, str]) -> int:
-    """srt's settings file must be removed afterwards, so no execvp here."""
-    be = SrtBackend()
+def _run_child_backend(be, pol: P.Policy, cmd: Sequence[str], env: Mapping[str, str]) -> int:
+    """srt's settings file / seatbelt's profile + temp dir must be removed
+    afterwards, so no execvp here (exit code: 128+N on a signal)."""
     try:
         argv = be.build_command(pol, list(cmd), env=env, instance_dirs=LaunchContext())
         sys.stdout.flush()

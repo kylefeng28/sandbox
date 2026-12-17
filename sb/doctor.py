@@ -133,7 +133,22 @@ def run_checks(pr: Optional[Probes] = None) -> list:
         else:
             add("apparmor-userns", OK, "restriction off")
     else:
-        add("kernel", WARN, f"{pr.system()}: bwrap backend is Linux-only (use srt)")
+        add("kernel", WARN, f"{pr.system()}: bwrap backend is Linux-only (use seatbelt)")
+
+    if not linux:
+        sx = pr.which("sandbox-exec")
+        if not sx:
+            add("sandbox-exec", FAIL if pr.system() == "Darwin" else WARN,
+                "not found (seatbelt backend unavailable)")
+        else:
+            rc, txt = pr.run([sx, "-p", "(version 1)(allow default)", "/usr/bin/true"])
+            add("sandbox-exec", OK if rc == 0 else FAIL,
+                f"works at {sx}" if rc == 0 else f"probe failed: {txt.strip()[:120]}")
+        # M7.4: where generated seatbelt profiles are saved (for debugging denials)
+        from sb.backends.seatbelt import profiles_dir
+        pd = profiles_dir()
+        n = len(list(pd.glob("*.sb"))) - (1 if (pd / "latest.sb").is_symlink() else 0) if pd.is_dir() else 0
+        add("seatbelt-profiles", OK, f"{pd} ({n} saved; latest.sb -> newest)")
 
     for tool, why in (("srt", "srt backend"), ("strace", "`sb learn`")):
         p = pr.which(tool)
