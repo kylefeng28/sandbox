@@ -32,6 +32,8 @@ def lookup(name: str) -> dict:
     f = user_dir() / f"{name}.toml"
     if f.is_file():
         return tomllib.loads(f.read_text())
+    if name in ("claude-agent", "codex-agent"):
+        return lookup(name.removesuffix("-agent"))
     b = _builtin_dir().joinpath(f"{name}.toml")
     if b.is_file():
         return tomllib.loads(b.read_text())

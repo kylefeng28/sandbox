@@ -67,6 +67,15 @@ Unknown keys are errors, with a suggestion.
 
 When several rules match a path, the most specific (longest) path wins. On a tie, `deny` beats `overlay` beats `ro` beats `rw`. In a one-shot `sb run`, every `overlay` becomes `tmp-overlay`.
 
+With bubblewrap, both overlay modes also accept regular files. In an allowlist
+instance, a standalone `overlay` file under scratch home is copied once into
+the private home. Applications can atomically replace it or delete it. These
+copies are separate from directory `diff`, `commit` and `reset`. A matching
+parent overlay handles its files directly. One-shot runs copy files into
+temporary storage. Where the parent cannot safely hold a private copy, sb
+bind-mounts a writable copy instead. In-place writes work there, but replacing
+or deleting the mount point can fail.
+
 ## Bind mounts (SRC:DST)
 
 A rule can expose a host directory at a **different** path inside the sandbox. `path` is the sandbox path and `source` is the host path. The key applies to `[workspace]` and to `[[path]]`:
@@ -144,11 +153,11 @@ Only variables listed in `env.allow` are passed in. Even then, anything that loo
 |---|---|
 | `base` | Read-only system dirs and `$PATH`, no network, env allowlist |
 | `untrusted` | Allowlist root, reviewable workspace overlay, empty scratch `$HOME`, no network, limits |
-| `coding-agent` | Combines `claude` and `codex`, including both logins |
+| `coding-agent` | Combines `claude`, `codex` and `opencode`, including their logins |
 | `deny-secrets` | Hides `~/.ssh`, `~/.gnupg`, `~/.netrc`, cloud config, browser profiles, keyrings, shell history, `**/.env*` |
 | `base-coding-agent` | Scratch home, workspace overlay, read-only Git files, temporary uv, Cargo and npm cache overlays, full network |
-| `codex`, `claude` | Extend `base-coding-agent` with the corresponding executable and [temporary agent directory overlay](HARNESS.md#coding-agent-profiles) |
-| `opencode` | The harness's own state directories (read-write) |
+| `codex`, `claude` | Extend `base-coding-agent` with the corresponding executable and [instance-local agent directory overlay](HARNESS.md#coding-agent-profiles) |
+| `opencode` | OpenCode binaries, isolated configuration and data |
 | `aws-ro` | `~/.aws`, read-only |
 | `git` | `~/.gitconfig`, read-only |
 | `lang-python`, `lang-node`, `lang-rust` | Toolchains and caches |

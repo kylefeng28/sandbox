@@ -1,3 +1,4 @@
+from pathlib import Path
 import os
 import shutil
 import subprocess
@@ -5,7 +6,7 @@ import tempfile
 import unittest
 
 from sb.backends.base import BackendError, LaunchContext, rule_id
-from sb.backends.bwrap import BwrapBackend
+from sb.backends.bwrap import BwrapBackend, file_inputs
 from sb.policy import EnvPolicy, NetPolicy, PathRule, Policy
 
 
@@ -34,6 +35,80 @@ class ArgvBase(unittest.TestCase):
 
     def build(self, p, cmd=("true",), **kw):
         return self.be.build_command(p, list(cmd), env=self.env, **kw)
+
+
+class FileOverlayTests(ArgvBase):
+    def setUp(self):
+        super().setUp()
+        self.source = Path(self.home, ".config", "app.json")
+        self.source.parent.mkdir()
+        self.source.write_text("host")
+        self.scratch = Path(self.r, "scratch")
+        self.work = Path(self.r, "work")
+        self.scratch.mkdir()
+        self.work.mkdir()
+        self.dest = self.scratch / ".config/app.json"
+        self.path = str(self.source)
+        self.ctx = LaunchContext(overlays={rule_id(self.path): (self.ws, str(self.work))},
+                                 scratch_home=str(self.scratch))
+
+    def overlay(self, mode="overlay", **kw):
+        return self.build(pol(rules=[PathRule(self.path, mode)], **kw),
+                          instance_dirs=self.ctx)
+
+    def test_atomic_replace_and_delete_persist(self):
+        self.assertNotIn(self.path, self.overlay())
+        self.assertEqual(self.dest.read_text(), "host")
+        replacement = self.dest.with_suffix(".tmp")
+        replacement.write_text("guest")
+        replacement.replace(self.dest)
+        self.overlay()
+        self.assertEqual(self.dest.read_text(), "guest")
+        self.dest.unlink()
+        self.overlay()
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.source.read_text(), "host")
+
+    def test_guest_symlink_is_not_followed(self):
+        self.dest.parent.symlink_to(self.ws)
+        with self.assertRaises(BackendError):
+            self.overlay()
+        self.assertFalse(Path(self.ws, self.source.name).exists())
+
+    def test_preview_does_not_seed(self):
+        self.ctx.preview = True
+        self.overlay()
+        self.overlay("tmp-overlay")
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_permissive_copy(self):
+        self.ctx.scratch_home = None
+        argv = self.overlay(root="permissive")
+        private = self.work / "data"
+        self.assertIn((str(private), self.path), pairs(argv, "--bind", 2))
+        private.write_text("guest")
+        self.overlay(root="permissive")
+        self.assertEqual(private.read_text(), "guest")
+        self.assertEqual(self.source.read_text(), "host")
+
+    def test_tmp_file_inputs(self):
+        for flag in ("--bind-data", "--file"):
+            argv = self.overlay("tmp-overlay")
+            with file_inputs(argv) as (fd,):
+                self.assertIn((str(fd), self.path), pairs(argv, flag, 2))
+                self.assertEqual(os.read(fd, 10), b"host")
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+            self.ctx.scratch_home = None
+
+    def test_parent_overlay_handles_child(self):
+        parent = str(self.source.parent)
+        self.ctx.overlays[rule_id(parent)] = (self.ws, str(self.work))
+        argv = self.build(pol(rules=[PathRule(parent, "overlay"), PathRule(self.path, "overlay")]),
+                          instance_dirs=self.ctx)
+        self.assertNotIn(self.path, argv)
+        self.assertFalse(self.dest.exists())
 
 
 class GoldenArgv(ArgvBase):

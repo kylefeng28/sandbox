@@ -23,7 +23,7 @@ HIDDEN = "<value from host, hidden>"
 
 # bwrap flags and the number of arguments they take
 _ARITY = {"--ro-bind": 2, "--bind": 2, "--dev-bind": 2, "--ro-bind-try": 2, "--bind-try": 2,
-          "--symlink": 2, "--setenv": 2, "--file": 2, "--chmod": 2, "--overlay": 3,
+          "--symlink": 2, "--setenv": 2, "--file": 2, "--bind-data": 2, "--chmod": 2, "--overlay": 3,
           "--tmpfs": 1, "--dir": 1, "--proc": 1, "--dev": 1, "--chdir": 1, "--seccomp": 1,
           "--tmp-overlay": 1, "--ro-overlay": 1, "--overlay-src": 1, "--perms": 1,
           "--size": 1, "--remount-ro": 1, "--unsetenv": 1, "--uid": 1, "--gid": 1,
@@ -143,7 +143,7 @@ def preview_policy(policy: P.Policy, backend, *, ctx: Optional[LaunchContext] = 
     if isinstance(backend, str):
         backend = SrtBackend() if backend == "srt" else BwrapBackend()
     env = dict(os.environ if env is None else env)
-    ctx = ctx or placeholder_ctx(policy)
+    ctx = dataclasses.replace(ctx or placeholder_ctx(policy), preview=True)
     cmd = list(cmd or ["bash"])
     notes = [HOST_NOTE]
     fixed = _fixed_env(policy, ctx)

@@ -1,5 +1,5 @@
 name = "opencode"
-description = "OpenCode with isolated configuration and temporary application data"
+description = "OpenCode with isolated configuration and instance-local application data"
 extends = ["base-coding-agent"]
 
 [env]
@@ -12,13 +12,11 @@ mode = "ro"
 
 [[path]]
 path = "~/.config/opencode/cli.json"
-mode = "rw"
-# mode = "overlay"
+mode = "overlay"
 
 [[path]]
 path = "~/.config/opencode/opencode.jsonc"
-mode = "rw"
-# mode = "overlay"
+mode = "overlay"
 
 [[path]]
 path = "~/.config/opencode/service.json"

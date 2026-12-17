@@ -34,6 +34,7 @@ class LaunchContext:
     overlays: dict = field(default_factory=dict)
     scratch_home: Optional[str] = None
     env: dict = field(default_factory=dict)
+    preview: bool = False
 
 
 class Backend(abc.ABC):

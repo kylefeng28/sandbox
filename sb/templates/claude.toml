@@ -1,5 +1,5 @@
 name = "claude"
-description = "Claude with temporary settings, skills, plugins and host login"
+description = "Claude with instance-local settings, skills, plugins and host login"
 extends = ["base-coding-agent"]
 
 [[path]]
@@ -9,8 +9,7 @@ mode = "ro"
 
 [[path]]
 path = "~/.claude.json"
-mode = "rw"
-# mode = "overlay"
+mode = "overlay"
 
 [[path]]
 path = "~/.claude"

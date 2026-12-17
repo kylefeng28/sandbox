@@ -43,7 +43,7 @@ from sb import limits as L
 from sb import ptybridge
 from sb import seccomp as S
 from sb.backends.base import BackendError, LaunchContext, rule_id
-from sb.backends.bwrap import BwrapBackend
+from sb.backends.bwrap import BwrapBackend, file_inputs
 from sb.backends.srt import SrtBackend
 
 
@@ -224,10 +224,13 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
     sys.stdout.flush()
     sys.stderr.flush()
     try:
-        if use_pty:
-            rc = ptybridge.run_bridged(argv, **popen_kw)
-        else:
-            proc = subprocess.Popen(argv, **popen_kw)
+        with file_inputs(argv) as fds:
+            if fds:
+                popen_kw["pass_fds"] = popen_kw.get("pass_fds", ()) + fds
+            if use_pty:
+                rc = ptybridge.run_bridged(argv, **popen_kw)
+            else:
+                proc = subprocess.Popen(argv, **popen_kw)
     except OSError as e:
         raise BackendError(f"cannot run {bin_}: {e}") from None
     finally:

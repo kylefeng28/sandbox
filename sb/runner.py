@@ -23,7 +23,7 @@ from sb import ptybridge
 from sb import seccomp as S
 from sb import templates
 from sb.backends.base import BackendError, LaunchContext
-from sb.backends.bwrap import BwrapBackend
+from sb.backends.bwrap import BwrapBackend, file_inputs
 from sb.backends.srt import SrtBackend
 
 
@@ -91,17 +91,18 @@ def run(args) -> int:
         return 2
     sys.stdout.flush()
     sys.stderr.flush()
-    if use_pty:
-        fds = ()
-        if "--seccomp" in argv:  # Popen closes fds; keep the filter fd open
-            fds = (int(argv[argv.index("--seccomp") + 1]),)
-        try:
-            return ptybridge.run_bridged(argv, pass_fds=fds)
-        except OSError as e:
-            print(f"sb run: cannot exec {argv[0]}: {e}", file=sys.stderr)
-            return 127
     try:
-        os.execvp(argv[0], argv)
+        with file_inputs(argv) as fds:
+            if use_pty:
+                if "--seccomp" in argv:
+                    fds += (int(argv[argv.index("--seccomp") + 1]),)
+                return ptybridge.run_bridged(argv, pass_fds=fds)
+            for fd in fds:
+                os.set_inheritable(fd, True)
+            os.execvp(argv[0], argv)
+    except BackendError as e:
+        print(f"sb run: {e}", file=sys.stderr)
+        return 2
     except OSError as e:
         print(f"sb run: cannot exec {argv[0]}: {e}", file=sys.stderr)
         return 127

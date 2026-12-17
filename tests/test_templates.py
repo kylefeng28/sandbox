@@ -48,13 +48,13 @@ class TemplateTests(unittest.TestCase):
 
     def test_my_sandbox_inherits_claude(self):
         pol = templates.load("my-sandbox", home="/h", cwd="/w")
-        self.assertEqual(policy.decide(pol, "/h/.claude/skills/a").rule.mode, "tmp-overlay")
-        self.assertEqual(policy.decide(pol, "/h/.claude.json").rule.mode, "ro")
+        self.assertEqual(policy.decide(pol, "/h/.claude/skills/a").rule.mode, "overlay")
+        self.assertEqual(policy.decide(pol, "/h/.claude.json").rule.mode, "overlay")
         self.assertEqual(pol.net.mode, "none")
         self.assertEqual(pol.root, "permissive")
 
     def test_agent_profiles(self):
-        profiles = {"base-coding-agent": [], "claude": ["claude"],
+        profiles = {"opencode": [], "base-coding-agent": [], "claude": ["claude"],
                     "codex": ["codex"], "coding-agent": ["claude", "codex"]}
         for name, tools in profiles.items():
             with self.subTest(name=name):
@@ -72,8 +72,20 @@ class TemplateTests(unittest.TestCase):
                     ".cache/uv", ".cargo/registry", ".cargo/git", ".npm/_cacache"]})
                 search = "/agent-bin:/usr/local/bin:/usr/bin:/bin"
                 if "claude" in tools:
-                    expected["/h/.claude.json"] = "ro"
+                    expected["/h/.claude.json"] = "overlay"
+                if name in ("opencode", "coding-agent"):
+                    search = "/opt/opencode/bin:" + search
+                    expected["/opt/opencode/bin"] = "ro"
+                    self.assertEqual(policy.decide(pol, "/opt/opencode/bin").rule.src,
+                                     "/h/.opencode/bin")
+                    expected["/h/.local/share/opencode"] = "overlay"
+                    for config in ("cli.json", "opencode.jsonc"):
+                        expected["/h/.config/opencode/" + config] = "overlay"
+                    self.assertEqual(policy.decide(pol, "/h/.config/opencode/service.json").rule.mode,
+                                     "deny")
                 if "codex" in tools:
+                    for config in ("auth.json", "auth.json.lock", "auth.lock"):
+                        expected["/h/.codex/" + config] = "overlay"
                     for directory in ("app-server-control", "app-server-daemon"):
                         path = "/h/.codex/" + directory + "/daemon.sock"
                         self.assertEqual(policy.decide(pol, path).rule.mode, "deny")
@@ -84,10 +96,10 @@ class TemplateTests(unittest.TestCase):
                 self.assertEqual(pol.env.set["PATH"], search)
                 for tool in tools:
                     root = "/h/." + tool
-                    expected[root] = "tmp-overlay"
+                    expected[root] = "overlay"
                     for child in ("skills/a", "plugins/b", "settings.json"):
                         self.assertEqual(policy.decide(pol, root + "/" + child).rule.mode,
-                                         "tmp-overlay")
+                                         "overlay")
                     for child in ("sessions/a", "history.jsonl"):
                         self.assertEqual(policy.decide(pol, root + "/" + child).rule.mode,
                                          "deny")

@@ -6,7 +6,11 @@ Needs bwrap >= 0.11 for overlay modes.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import os
+import shutil
+import stat
+import tempfile
 from typing import Mapping, Optional, Sequence
 
 from sb import envscrub, resolve
@@ -31,6 +35,63 @@ def _depth(p: str) -> int:
 
 def _covers(anc: str, p: str) -> bool:
     return anc == "/" or p == anc or p.startswith(anc.rstrip("/") + "/")
+
+
+class _FileInput(str):
+    """A deferred input, distinguishable from arbitrary user command arguments."""
+
+
+@contextmanager
+def file_inputs(argv):
+    """Open inputs only at launch, keeping previews and argv building side-effect free."""
+    with ExitStack() as stack:
+        fds = []
+        for i, arg in enumerate(argv):
+            if isinstance(arg, _FileInput):
+                try:
+                    src = stack.enter_context(open(arg, "rb"))
+                except OSError as exc:
+                    raise BackendError(f"cannot read file overlay {arg}: {exc}") from exc
+                fds.append(src.fileno())
+                argv[i] = str(src.fileno())
+        yield tuple(fds)
+
+
+def _seed_file(source, root, relative, work):
+    """Publish a complete private copy once, even if the guest later deletes it."""
+    marker = os.path.join(work, "seeded")
+    if os.path.exists(marker):
+        return
+    # The guest controls scratch-home contents. Never follow its symlinks or
+    # truncate an existing inode (which might even be a host hard link).
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    parts = relative.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise BackendError(f"unsafe overlay destination: {relative}")
+    parent = os.open(root, flags)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        with tempfile.NamedTemporaryFile(dir=work) as tmp, open(source, "rb") as src:
+            shutil.copyfileobj(src, tmp)
+            tmp.flush()
+            os.fchmod(tmp.fileno(), 0o600 | (os.fstat(src.fileno()).st_mode & 0o100))
+            try:
+                os.link(tmp.name, parts[-1], dst_dir_fd=parent)
+            except FileExistsError:
+                if not stat.S_ISREG(os.stat(parts[-1], dir_fd=parent,
+                                            follow_symlinks=False).st_mode):
+                    raise BackendError(f"unsafe existing overlay destination: {relative}")
+        with open(marker, "a"):
+            pass
+    finally:
+        os.close(parent)
 
 
 class BwrapBackend(Backend):
@@ -90,7 +151,7 @@ class BwrapBackend(Backend):
         # by their real targets)
         for path, mode, src in items:
             self._emit_rule(a, path, mode, policy, ctx, emitted,
-                            rid_path=origin.get(path, path), src=src)
+                            rid_path=origin.get(path, path), src=src, home=home)
 
         # ---- recreate symlinked rule paths (after all mounts so nothing
         # shadows them). Skipped when an ancestor mount already shows the
@@ -256,7 +317,7 @@ class BwrapBackend(Backend):
 
     def _emit_rule(self, a: list, path: str, mode: str, policy: Policy,
                    ctx: LaunchContext, emitted: dict, rid_path: str = "",
-                   src: Optional[str] = None) -> None:
+                   src: Optional[str] = None, home: str = "") -> None:
         # ``path`` is the sandbox destination; ``host`` the host path backing
         # it (the bind source, or for a projected deny the denied host path).
         host = src or path
@@ -294,8 +355,17 @@ class BwrapBackend(Backend):
             a += ["--bind", real, path]
             emitted[path] = ("rw", False)
         elif mode in ("overlay", "tmp-overlay"):
+            if os.path.isfile(real):
+                # A matching directory overlay already provides copy-on-write.
+                if not remap and info and info[0] == mode and info[2] == anc:
+                    return
+                try:
+                    self._file_overlay(a, path, real, mode, ctx, anc, info, rid_path, home)
+                except OSError as exc:
+                    raise BackendError(f"cannot overlay {path}: {exc}") from exc
+                return
             if not os.path.isdir(real):
-                raise BackendError(f"{mode} needs a directory: {path}")
+                raise BackendError(f"{mode} needs a regular file or directory: {path}")
             a += ["--overlay-src", real]
             if mode == "overlay":
                 rid = rule_id(rid_path or path)
@@ -308,4 +378,29 @@ class BwrapBackend(Backend):
                 a += ["--overlay", upper, work, path]
             else:
                 a += ["--tmp-overlay", path]
-            emitted[path] = (mode, False)
+            emitted[path] = (mode, False, real)
+
+    @staticmethod
+    def _file_overlay(a, path, real, mode, ctx, anc, info, rid_path, home):
+        scratch = ctx.scratch_home and info and info[1] and anc == home
+        if mode == "tmp-overlay":
+            # --file permits atomic replacement on a fresh tmpfs. Else use a
+            # private mount so writes never reach a persistent or host parent.
+            flag = "--file" if not scratch and (not info or info[1]) else "--bind-data"
+            perms = "0700" if os.stat(real).st_mode & 0o100 else "0600"
+            a += ["--perms", perms, flag, _FileInput(real), path]
+            return
+
+        dirs = ctx.overlays.get(rule_id(rid_path or path))
+        if not dirs:
+            raise BackendError(f"missing instance storage for file overlay: {path}")
+        _, work = dirs
+        if scratch:
+            if not ctx.preview:
+                _seed_file(real, ctx.scratch_home, os.path.relpath(path, anc), work)
+        else:
+            # No private writable parent. Keep the copy outside directory
+            # uppers so directory diff/commit never treats a file as a tree.
+            if not ctx.preview:
+                _seed_file(real, work, "data", work)
+            a += ["--bind", os.path.join(work, "data"), path]
