@@ -13,7 +13,7 @@ sb policy -t NAME --explain PATH  # why a path is allowed or denied, and by whic
 
 ```toml
 description = "Python work with a reviewable workspace"
-extends     = ["base", "claude", "lang-python", "git", "deny-secrets"]
+extends     = ["base", "lang-python", "git", "deny-secrets"]
 backend     = "bwrap"            # bwrap | srt | auto
 root        = "permissive"       # allowlist | permissive
 
@@ -144,8 +144,11 @@ Only variables listed in `env.allow` are passed in. Even then, anything that loo
 |---|---|
 | `base` | Read-only system dirs and `$PATH`, no network, env allowlist |
 | `untrusted` | Allowlist root, reviewable workspace overlay, empty scratch `$HOME`, no network, limits |
+| `coding-agent` | Combines `claude` and `codex`, including both logins |
 | `deny-secrets` | Hides `~/.ssh`, `~/.gnupg`, `~/.netrc`, cloud config, browser profiles, keyrings, shell history, `**/.env*` |
-| `claude`, `opencode` | The harness's own state directories (read-write) |
+| `base-coding-agent` | Scratch home, workspace overlay, read-only Git files, temporary uv, Cargo and npm cache overlays, full network |
+| `codex`, `claude` | Extend `base-coding-agent` with the corresponding executable and [temporary agent directory overlay](HARNESS.md#coding-agent-profiles) |
+| `opencode` | The harness's own state directories (read-write) |
 | `aws-ro` | `~/.aws`, read-only |
 | `git` | `~/.gitconfig`, read-only |
 | `lang-python`, `lang-node`, `lang-rust` | Toolchains and caches |

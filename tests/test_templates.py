@@ -6,7 +6,7 @@ from unittest import mock
 
 from sb import policy, templates
 
-BUILTINS = ["base", "claude", "opencode", "aws-ro", "lang-python", "lang-node",
+BUILTINS = ["base-coding-agent", "coding-agent", "claude", "codex", "base", "opencode", "aws-ro", "lang-python", "lang-node",
             "lang-rust", "git", "deny-secrets", "untrusted", "my-sandbox"]
 
 
@@ -40,6 +40,63 @@ class TemplateTests(unittest.TestCase):
             d = policy.decide(pol, p)
             self.assertIsNotNone(d, p)
             self.assertEqual(d.rule.mode, "deny", p)
+
+    def test_old_agent_names_resolve_for_existing_instances(self):
+        for name in ("claude", "codex"):
+            self.assertNotIn(name + "-agent", dict(templates.list_templates()))
+            self.assertEqual(templates.lookup(name + "-agent"), templates.lookup(name))
+
+    def test_my_sandbox_inherits_claude(self):
+        pol = templates.load("my-sandbox", home="/h", cwd="/w")
+        self.assertEqual(policy.decide(pol, "/h/.claude/skills/a").rule.mode, "tmp-overlay")
+        self.assertEqual(policy.decide(pol, "/h/.claude.json").rule.mode, "ro")
+        self.assertEqual(pol.net.mode, "none")
+        self.assertEqual(pol.root, "permissive")
+
+    def test_agent_profiles(self):
+        profiles = {"base-coding-agent": [], "claude": ["claude"],
+                    "codex": ["codex"], "coding-agent": ["claude", "codex"]}
+        for name, tools in profiles.items():
+            with self.subTest(name=name):
+                pol = templates.load(name, home="/h", cwd="/h/project")
+                self.assertEqual(pol.root, "allowlist")
+                self.assertEqual(pol.net.mode, "full")
+                self.assertEqual(pol.workspace.path, "/h/project")
+                self.assertEqual(pol.workspace.mode, "overlay")
+                self.assertNotIn("PATH", pol.env.allow)
+                self.assertFalse(pol.env.allow_secrets)
+                expected = {"/h/" + f: "ro" for f in [
+                    ".gitconfig", ".config/git/config", ".config/git/ignore",
+                    ".config/git/attributes"]}
+                expected.update({"/h/" + f: "tmp-overlay" for f in [
+                    ".cache/uv", ".cargo/registry", ".cargo/git", ".npm/_cacache"]})
+                search = "/agent-bin:/usr/local/bin:/usr/bin:/bin"
+                if "claude" in tools:
+                    expected["/h/.claude.json"] = "ro"
+                if "codex" in tools:
+                    for directory in ("app-server-control", "app-server-daemon"):
+                        path = "/h/.codex/" + directory + "/daemon.sock"
+                        self.assertEqual(policy.decide(pol, path).rule.mode, "deny")
+                    search = "/opt/codex/bin:" + search
+                    expected["/opt/codex"] = "ro"
+                    self.assertEqual(policy.decide(pol, "/opt/codex/bin/codex").rule.src,
+                                     "/h/.codex/packages/standalone/current")
+                self.assertEqual(pol.env.set["PATH"], search)
+                for tool in tools:
+                    root = "/h/." + tool
+                    expected[root] = "tmp-overlay"
+                    for child in ("skills/a", "plugins/b", "settings.json"):
+                        self.assertEqual(policy.decide(pol, root + "/" + child).rule.mode,
+                                         "tmp-overlay")
+                    for child in ("sessions/a", "history.jsonl"):
+                        self.assertEqual(policy.decide(pol, root + "/" + child).rule.mode,
+                                         "deny")
+                    dest = "/agent-bin/" + tool
+                    expected[dest] = "ro"
+                    self.assertEqual(policy.decide(pol, dest).rule.src, "/h/.local/bin/" + tool)
+                self.assertEqual({r.path: r.mode for r in pol.rules if r.mode != "deny"},
+                                 expected)
+                self.assertEqual(policy.decide(pol, "/h/project/.env").rule.mode, "deny")
 
     def test_untrusted(self):
         pol = templates.load("untrusted", home="/h", cwd="/w")

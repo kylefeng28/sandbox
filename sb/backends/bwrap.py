@@ -217,6 +217,16 @@ class BwrapBackend(Backend):
             else:
                 put2(p, m, s)
         links.sort(key=lambda lr: (_depth(lr[0]), lr[0]))
+        # Symlinks are recreated after mounts. Apply child masks at the
+        # mounted target so they sort after it, even for a deeper target.
+        for path, (mode, source) in list(final.items()):
+            if mode != "deny":
+                continue
+            for link, target in reversed(links):
+                if path != link and _covers(link, path):
+                    del final[path]
+                    put2(os.path.join(target, os.path.relpath(path, link)), mode, source)
+                    break
         return ([(p, m, s) for p, (m, s) in
                  sorted(final.items(), key=lambda kv: (_depth(kv[0]), kv[0]))], links, origin)
 

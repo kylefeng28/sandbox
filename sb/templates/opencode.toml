@@ -1,8 +1,29 @@
 name = "opencode"
-description = "opencode state"
+description = "OpenCode with isolated configuration and temporary application data"
+extends = ["base-coding-agent"]
+
+[env]
+set = { PATH = "/opt/opencode/bin:/agent-bin:/usr/local/bin:/usr/bin:/bin" }
+
 [[path]]
-path = "~/.config/opencode"
+source = "~/.opencode/bin"
+path = "/opt/opencode/bin"
+mode = "ro"
+
+[[path]]
+path = "~/.config/opencode/cli.json"
 mode = "rw"
+# mode = "overlay"
+
+[[path]]
+path = "~/.config/opencode/opencode.jsonc"
+mode = "rw"
+# mode = "overlay"
+
+[[path]]
+path = "~/.config/opencode/service.json"
+mode = "deny"
+
 [[path]]
 path = "~/.local/share/opencode"
-mode = "rw"
+mode = "overlay"

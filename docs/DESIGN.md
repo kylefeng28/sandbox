@@ -172,7 +172,7 @@ Layered TOML. Example template, `~/.config/sb/templates/my-sandbox.toml`:
 
 ```toml
 name    = "my-sandbox"
-extends = ["base", "claude", "lang-python", "deny-secrets"]
+extends = ["base", "lang-python", "deny-secrets"]
 backend = "bwrap"            # bwrap | srt | auto
 root    = "permissive"       # allowlist | permissive
 
@@ -206,7 +206,7 @@ Built-in presets:
 | Preset | Contents |
 |---|---|
 | `base` | ro system dirs, `@PATH`, tmpfs `/tmp`, `/proc`, minimal `/dev`, net none, env allowlist |
-| `claude` | `~/.claude` (rw), `~/.claude.json` (rw), `~/.config/claude` |
+| `claude`, `codex` | Agent executable and temporary agent directory overlays on top of `base-coding-agent` |
 | `opencode` | `~/.config/opencode`, `~/.local/share/opencode` |
 | `aws-ro` | `~/.aws` (ro) |
 | `lang-python` / `lang-node` / `lang-rust` | caches and toolchain dirs (`~/.cache/uv`, `~/.npm`, `~/.cargo`, `~/.rustup`, ...) |

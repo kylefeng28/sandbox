@@ -1,0 +1,42 @@
+name = "base-coding-agent"
+description = "Reviewable workspace, selected Git files and disposable build caches"
+# bwrap supplies system tools. Avoid base's @PATH and git's entire config directory.
+extends = ["deny-secrets"]
+backend = "bwrap"
+root = "allowlist"
+net = { mode = "full" }
+
+[workspace]
+path = "$CWD"
+mode = "overlay"
+
+[env]
+allow = ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "COLORTERM", "TZ"]
+set = { SB_ACTIVE = "1", PATH = "/agent-bin:/usr/local/bin:/usr/bin:/bin" }
+
+[[path]]
+path = "~/.gitconfig"
+mode = "ro"
+[[path]]
+path = "~/.config/git/config"
+mode = "ro"
+[[path]]
+path = "~/.config/git/ignore"
+mode = "ro"
+[[path]]
+path = "~/.config/git/attributes"
+mode = "ro"
+
+# Let package managers take locks and populate caches without modifying the host.
+[[path]]
+path = "~/.cache/uv"
+mode = "tmp-overlay"
+[[path]]
+path = "~/.cargo/registry"
+mode = "tmp-overlay"
+[[path]]
+path = "~/.cargo/git"
+mode = "tmp-overlay"
+[[path]]
+path = "~/.npm/_cacache"
+mode = "tmp-overlay"

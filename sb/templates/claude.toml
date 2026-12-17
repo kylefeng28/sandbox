@@ -1,11 +1,40 @@
 name = "claude"
-description = "Claude Code state"
+description = "Claude with temporary settings, skills, plugins and host login"
+extends = ["base-coding-agent"]
+
 [[path]]
-path = "~/.claude"
-mode = "rw"
+source = "~/.local/bin/claude"
+path = "/agent-bin/claude"
+mode = "ro"
+
 [[path]]
 path = "~/.claude.json"
 mode = "rw"
+# mode = "overlay"
+
 [[path]]
-path = "~/.config/claude"
-mode = "rw"
+path = "~/.claude"
+mode = "overlay"
+
+# An overlay would still expose host sessions and runtime state.
+[[path]]
+path = "~/.claude/history.jsonl"
+mode = "deny"
+[[path]]
+path = "~/.claude/projects"
+mode = "deny"
+[[path]]
+path = "~/.claude/sessions"
+mode = "deny"
+[[path]]
+path = "~/.claude/session-env"
+mode = "deny"
+[[path]]
+path = "~/.claude/shell-snapshots"
+mode = "deny"
+[[path]]
+path = "~/.claude/file-history"
+mode = "deny"
+[[path]]
+path = "~/.claude/backups"
+mode = "deny"

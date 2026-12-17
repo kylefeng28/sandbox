@@ -169,6 +169,15 @@ class GoldenArgv(ArgvBase):
         os.symlink(os.path.join("dot", "mid"), link)
         return link, real
 
+    def test_mask_below_symlinked_overlay(self):
+        link, real = self._linked()
+        sessions = os.path.join(real, "sessions")
+        os.mkdir(sessions)
+        a = self.build(pol(rules=[PathRule(link, "tmp-overlay"),
+                                  PathRule(os.path.join(link, "sessions"), "deny")]))
+        self.assertIn((sessions,), pairs(a, "--tmpfs", 1))
+        self.assertLess(a.index("--tmp-overlay"), a.index(sessions))
+
     def test_symlink_rule_allowlist(self):
         link, real = self._linked()
         a = self.build(pol(rules=[PathRule(link, "rw")]))

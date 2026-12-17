@@ -1,0 +1,6 @@
+name = "coding-agent"
+description = "Claude Code, Codex and OpenCode with host logins and isolated settings"
+extends = ["claude", "codex", "opencode"]
+
+[env]
+set = { PATH = "/opt/codex/bin:/opt/opencode/bin:/agent-bin:/usr/local/bin:/usr/bin:/bin" }

@@ -39,6 +39,8 @@ sb diff agent --stat
 sb commit agent                               # flagged files (hooks, .envrc, ...) need --allow-flagged
 ```
 
+Use `codex` for Codex, `coding-agent` for both agents, or `base-coding-agent` for development tools alone. All four profiles enable full network access and start with a scratch home. Sandbox commands can read credentials in mounted agent directories. The combined profile exposes both logins. See [agent setup and credential risks](docs/HARNESS.md#coding-agent-profiles).
+
 **Change permissions as you go**
 ```sh
 sb allow agent ~/data/reference --ro          # next command can read it
@@ -152,7 +154,7 @@ sb template [ls|show|new|edit] [NAME] [--resolved] [--extends A,B] [--from NAME]
 A template is a small TOML file that says what a sandbox may touch. Templates extend each other, so a typical one is a few lines:
 
 ```toml
-extends = ["base", "claude", "lang-python", "deny-secrets"]
+extends = ["base", "coding-agent", "lang-python", "deny-secrets"]
 root    = "permissive"
 
 [workspace]
@@ -170,7 +172,7 @@ mode = "none"
 ```sh
 sb template ls                        # built-ins: base, untrusted, claude, opencode, deny-secrets, ...
 sb template show untrusted
-sb template new mine --extends base,claude
+sb template new mine --extends coding-agent
 sb template edit mine                 # user templates live in ~/.config/sb/templates/
 ```
 

@@ -1,0 +1,69 @@
+name = "codex"
+description = "Codex with temporary settings, skills, plugins and host login"
+extends = ["base-coding-agent"]
+
+[env]
+set = { PATH = "/opt/codex/bin:/agent-bin:/usr/local/bin:/usr/bin:/bin" }
+
+[[path]]
+source = "~/.local/bin/codex"
+path = "/agent-bin/codex"
+mode = "ro"
+
+# Daemon startup locates codex-package.json and helpers relative to bin/codex.
+# Prefer the active standalone release, retaining /agent-bin for other installs.
+[[path]]
+source = "~/.codex/packages/standalone/current"
+path = "/opt/codex"
+mode = "ro"
+
+[[path]]
+path = "~/.codex"
+mode = "overlay"
+
+[[path]]
+path = "~/.codex/auth.json"
+mode = "ro"
+# mode = "overlay"
+
+[[path]]
+path = "~/.codex/auth.json.lock"
+mode = "ro"
+# mode = "overlay"
+
+[[path]]
+path = "~/.codex/auth.lock"
+mode = "ro"
+# mode = "overlay"
+
+# An overlay alone would still expose host sessions and runtime state.
+[[path]]
+path = "~/.codex/history.jsonl"
+mode = "deny"
+[[path]]
+path = "~/.codex/session_index.jsonl"
+mode = "deny"
+[[path]]
+path = "~/.codex/sessions"
+mode = "deny"
+[[path]]
+path = "~/.codex/archived_sessions"
+mode = "deny"
+[[path]]
+path = "~/.codex/shell_snapshots"
+mode = "deny"
+[[path]]
+path = "~/.codex/app-server-control"
+mode = "deny"
+[[path]]
+path = "~/.codex/app-server-daemon"
+mode = "deny"
+[[path]]
+path = "~/.codex/tmp"
+mode = "deny"
+[[path]]
+path = "~/.codex/.tmp"
+mode = "deny"
+[[path]]
+path = "~/.codex/thread-writer-locks"
+mode = "deny"

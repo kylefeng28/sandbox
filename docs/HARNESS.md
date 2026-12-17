@@ -12,18 +12,40 @@ Implements DESIGN §8. There are two shapes: the whole harness inside the sandbo
 
 ## (a) Whole harness inside the sandbox
 
+### Coding agent profiles
+
+Run from the project directory. Use `base-coding-agent` for development tools alone, `claude` or `codex` for one agent, or `coding-agent` for both. These profiles enable full network access. Use `--net none` for offline runs.
+
 ```sh
-sb run -t claude -- claude                       # ephemeral
-sb create work -t claude --workspace . && sb launch work --repl
+sb run -t base-coding-agent --net none -- git status
+sb run -t codex --net full -- codex   # discards edits on exit
+sb create work -t claude --workspace .
+sb net work full
+sb exec work -- claude
+sb diff work
 ```
 
-The `claude` preset gives `~/.claude`, `~/.claude.json` and `~/.config/claude` read-write. The harness needs network access, so use a template with `net.mode = "full"` (or `--net full`); everything that runs in the sandbox then has that network. The API credential is readable by every tool the agent runs.
+Each agent profile mounts its own executable from `~/.local/bin` under `/agent-bin` read-only when present. The combined profile mounts both. Profiles with Codex also mount the active standalone release (`~/.codex/packages/standalone/current`) read-only at `/opt/codex` and search `/opt/codex/bin` first so the daemon can find its package manifest and helpers.
+
+For another installation location use, for example, `sb allow work /opt/tools/claude:/agent-bin/claude --ro`. Run `sb rebase work` to refresh an existing template snapshot. Tools with separate runtimes or packages need those paths too. Inspect mounts with `sb policy work --show bwrap`.
+
+The scratch home starts empty except for the workspace if under home and these existing paths. Scratch files can persist across commands in a named instance.
+
+- Git reads `~/.gitconfig` and the files `config`, `ignore` and `attributes` under `~/.config/git/`.
+- uv, Cargo and npm see `~/.cache/uv`, `~/.cargo/registry`, `~/.cargo/git` and `~/.npm/_cacache`. Writes to these mounted caches disappear after each command.
+- `codex` overlays `~/.codex`. It masks session directories, history and session index files, shell snapshots, temporary and lock directories, and daemon control directories so the sandbox starts its own daemon.
+- `claude` overlays `~/.claude`. It masks projects, sessions, session environments, history, backups and shell snapshots. The separate `~/.claude.json` is read-only because overlayfs requires a directory. Claude cannot save changes to that file.
+- `my-sandbox` also inherits `claude`. Its permissive root still exposes other host files and its network is off.
+
+The agent directory mounts use `tmp-overlay`. Skills, plugins, hooks, settings and login files are available. Changes inside these mounts disappear at command exit, even in a named instance. They never appear in `sb diff` or `sb commit`. A persistent `overlay` would include agent state in workspace reviews and commits. Missing paths are skipped, so state created in scratch home outside a mount can persist in a named instance.
+
+**Every sandbox command can read the mounted agent credentials.** The combined profile exposes both logins. Masks cover known paths only. Local databases, plugin data and `~/.claude.json` may still contain conversation history, project details or secrets. Use `base-coding-agent` to omit both agent directories. To keep credentials away from agent commands, use the outside harness approach below.
 
 **Nested sandboxes.** If the harness has its own sandbox (Claude Code's srt/bwrap), it will try to create user namespaces inside ours. The default seccomp filter blocks `CLONE_NEWUSER`, so the inner sandbox fails to start. Opt in with:
 
 ```toml
 # ~/.config/sb/templates/claude-nested.toml
-extends = ["base", "claude", "git"]
+extends = ["claude"]
 nested = true            # allow CLONE_NEWUSER in the seccomp filter
 [net]
 mode = "full"
