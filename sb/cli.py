@@ -468,6 +468,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="create and verify the bundle, list refs, write nothing")
     sp.set_defaults(func=lambda a: __import__("sb.gitfetch", fromlist=["cmd_git_fetch"]).cmd_git_fetch(a))
 
+    sp = add("git-hook", "manage the post-checkout branch-switch warning hook")
+    sp.add_argument("action", choices=["install", "uninstall", "status"])
+    sp.add_argument("--repo", default=None, help="repo root (default: current directory)")
+    sp.set_defaults(func=lambda a: __import__("sb.githook", fromlist=["cmd_git_hook"]).cmd_git_hook(a))
+
     sp = add("fork", "fork a sandbox instance")
     sp.add_argument("name")
     sp.add_argument("new")

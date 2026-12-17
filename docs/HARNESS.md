@@ -122,6 +122,38 @@ sb reset claude             # throw everything away
 
 `sb diff` flags files the host may later execute: `.git/hooks/*`, `.git/config`, `.envrc`, `.vscode/{tasks,settings,launch}.json`, `.claude/settings*.json`, `.claude/commands/*`, `.mcp.json`, shell rc files, `Makefile`, `package.json`, `pyproject.toml`, `.pre-commit-config.yaml` and anything executable. `sb commit` asks for explicit confirmation when flagged files are included (without a TTY it refuses them unless `--allow-flagged` is given; `--yes` deliberately does not cover flagged files, because scripts and agents pass it routinely, so read them first). `commit` also refuses files whose lower version changed since launch (conflicts), so don't edit the workspace on the host while an agent runs against an overlay of it.
 
+## Git workflow
+
+For a git workspace in overlay mode, file-level `sb commit` is the wrong tool for the agent's *commits*: the sandbox's `.git` changes live in the upper dir and are never applied. Use `sb git-fetch` instead. Semantics, the file-kind table and the caveats are in DESIGN §13.
+
+```sh
+sb create work -t untrusted --workspace .   # pins refs/sb/work/base at the current HEAD
+sb launch work                              # or: sb exec work -- ...; the agent edits and commits normally
+sb diff work --stat                         # file changes, plus "git: N commits ahead of base" and an ignored/.git summary
+sb git-fetch work                           # commits -> refs/sb/work/heads/*, tags -> refs/sb/work/tags/*
+sb git-fetch work --wip                     # also uncommitted + untracked-not-ignored work -> refs/sb/work/wip
+git log --oneline main..refs/sb/work/heads/main
+git merge refs/sb/work/heads/main           # or: git cherry-pick <commit>, git diff HEAD refs/sb/work/wip
+```
+
+- Your real branches, index, hooks and config are never touched by `git-fetch`. Each instance has its own namespace, so two instances that both commit to `main` give `refs/sb/A/heads/main` and `refs/sb/B/heads/main`; merge them with ordinary git (`git merge refs/sb/A/heads/main refs/sb/B/heads/main`). Same-file conflicts are normal git conflicts.
+- Fetched objects are untrusted: the bundle is verified and imported with `transfer.fsckObjects=true`, and git never runs inside the instance's repo on the host.
+
+**`sb commit` or `sb git-fetch`?** Use `sb git-fetch` for work the agent committed. Use `sb commit` for file edits you want applied as *uncommitted* changes in your working tree (and for new non-ignored files). Do not use both for the same change: it would be applied twice (once as the working-tree edit, once as a commit that you then merge). `sb commit` and `sb diff` warn when unfetched commits exist. `sb commit` never applies `.git/` internals and skips git-ignored paths unless `--include-ignored`.
+
+**Cautions** (details in DESIGN §13):
+
+- **Base stability.** The lower dir is your live working tree, not a snapshot. Pulling, rebasing or editing on the host while an instance exists changes what it sees.
+- **Do not switch branches** in the real repo while an instance is attached. `sb exec` and `sb launch` print a drift warning if you did (`real repo ... is now on ...`).
+- **gc.** Do not run `git gc`, `git repack` or `git maintenance` on the real repo while instances are attached. Consider `git config gc.auto 0`. The base pin keeps the instance's base commit alive if you amend or rebase and then gc, so `sb git-fetch` still works.
+
+**Cleanup.** `sb rm NAME` removes only the base pin (`refs/sb/NAME/base`). Fetched refs stay until you delete them:
+
+```sh
+git for-each-ref refs/sb/work/                      # list
+git for-each-ref --format='%(refname)' refs/sb/work/ | xargs -n1 git update-ref -d
+```
+
 ## Security trade-offs
 
 - **(b) keeps the key out.** The API key, `~/.claude` and the harness process are never visible to code the agent runs. In (a) any tool call can read them and, with `net = full`, send them anywhere.

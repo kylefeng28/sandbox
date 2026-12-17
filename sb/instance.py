@@ -299,6 +299,11 @@ def create(name: str, template: str, workspace: Optional[str] = None,
             **git_state,
         })
         inst.base_policy()  # verify the snapshot round-trips
+        if git_state.get("git_repo"):
+            import sys
+            from sb import githook
+            githook.warn_and_offer(git_state["git_repo"], name,
+                                   interactive=sys.stdin.isatty() and sys.stdout.isatty())
         return inst
     except BaseException:
         _git_detach(name, git_state)  # roll back the pin
@@ -346,6 +351,9 @@ def _git_detach(name: str, git_state: dict, quiet: bool = False) -> None:
         gitpin.unpin(repo, name)
     except gitpin.GitPinError as e:
         _warn(f"could not remove base pin in {repo}: {e}")
+        return
+    from sb import githook
+    githook.remove_if_unused(repo)
 
 
 def _remove_verified(path: Path) -> None:
