@@ -67,3 +67,17 @@ Tracking doc for subagents. See [`DESIGN.md`](DESIGN.md) for the full design.
 - Native seatbelt backend
 - FUSE powerbox
 - Rust rewrite of hot paths
+
+## Known gaps
+
+- **macOS is untested.** The srt path and the `clonefile` overlay emulation (`sb/backends/clone.py`) are only exercised on Linux or through mocks. The clone overlay is not wired into backend selection yet.
+- **`sb learn`** has only run against hand-written strace fixtures (`strace` was not installed during development).
+- **Deletes through the overlay** (whiteouts) are covered by unit tests, but were not exercised through the real CLI in the end-to-end review.
+- **Interactive job control** (Ctrl-Z, `fg`) in `sb launch` was not tested by hand; the pty tests cover controlling-tty, window size, input and exit codes via `sb run`. `tty` prints `/dev/console` inside the sandbox (separate devpts).
+- **srt backend:** `sb launch --backend srt` and `sb exec --backend srt` are not tested end to end; the REPL ignores `--backend`. srt cannot do net `full`, limits, overlay or an allowlist root (fails closed).
+- **Hot-add** (`sb/hotadd.py`) is a documented prototype only (see `docs/HOTADD.md`); it needs pre-created mount points, does not re-check deny rules, and is not wired into the CLI.
+- **Network `proxy` mode** (domain allowlist) is reserved in the schema and rejected.
+- **Overlay redirect xattrs** are not parsed: a renamed directory shows as a new directory with all files added.
+- **seccomp** syscall numbers for aarch64 were not verified on real hardware.
+- **`allowlist` root exposes no real `$HOME`.** `$HOME` is an empty scratch dir unless a template adds rules; the `untrusted` template no longer layers the real home as an overlay.
+- The `PreToolUse` hook schema in `docs/HARNESS.md` is written from memory and unverified against a running Claude Code.

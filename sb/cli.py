@@ -183,11 +183,14 @@ def _commit_cmd(args: argparse.Namespace) -> int:
               "skipping conflict check", file=sys.stderr)
 
     def confirm(flagged):
-        if args.yes:
+        # `--yes` deliberately does NOT cover flagged files: scripts and agents pass
+        # it routinely, and these files (.git/hooks, .envrc, ...) run on the host later.
+        if getattr(args, "allow_flagged", False):
             return True
         if not sys.stdin.isatty():
-            print("sb: flagged changes need confirmation; re-run with --yes "
-                  "(refusing in non-interactive mode)", file=sys.stderr)
+            print("sb: refusing flagged changes in non-interactive mode; review them "
+                  "with `sb diff` and re-run with --allow-flagged (or commit the "
+                  "other paths explicitly)", file=sys.stderr)
             return False
         print("These changes affect files the host may later execute:")
         for c in flagged:
@@ -397,7 +400,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("commit", "commit overlay changes to the real filesystem")
     sp.add_argument("name")
     sp.add_argument("paths", nargs="*")
-    sp.add_argument("--yes", action="store_true", help="confirm flagged (persistent-escape) changes")
+    sp.add_argument("--yes", action="store_true",
+                    help="accepted for scripts; does NOT confirm flagged changes (see --allow-flagged)")
+    sp.add_argument("--allow-flagged", dest="allow_flagged", action="store_true",
+                    help="also commit flagged persistent-escape files (.git/hooks, .envrc, ...); "
+                         "review them with `sb diff` first")
     sp.add_argument("--force", action="store_true", help="overwrite lower files changed since launch")
     sp.set_defaults(func=_commit_cmd)
 

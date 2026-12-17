@@ -120,7 +120,7 @@ sb commit claude src/       # apply selected paths (or all) to the real workspac
 sb reset claude             # throw everything away
 ```
 
-`sb diff` flags files the host may later execute: `.git/hooks/*`, `.git/config`, `.envrc`, `.vscode/{tasks,settings,launch}.json`, `.claude/settings*.json`, `.claude/commands/*`, `.mcp.json`, shell rc files, `Makefile`, `package.json`, `pyproject.toml`, `.pre-commit-config.yaml` and anything executable. `sb commit` asks for explicit confirmation when flagged files are included (without a TTY it refuses unless `--yes` is given, and `--yes` also confirms the flagged files, so read them first). `commit` also refuses files whose lower version changed since launch (conflicts), so don't edit the workspace on the host while an agent runs against an overlay of it.
+`sb diff` flags files the host may later execute: `.git/hooks/*`, `.git/config`, `.envrc`, `.vscode/{tasks,settings,launch}.json`, `.claude/settings*.json`, `.claude/commands/*`, `.mcp.json`, shell rc files, `Makefile`, `package.json`, `pyproject.toml`, `.pre-commit-config.yaml` and anything executable. `sb commit` asks for explicit confirmation when flagged files are included (without a TTY it refuses them unless `--allow-flagged` is given; `--yes` deliberately does not cover flagged files, because scripts and agents pass it routinely, so read them first). `commit` also refuses files whose lower version changed since launch (conflicts), so don't edit the workspace on the host while an agent runs against an overlay of it.
 
 ## Security trade-offs
 

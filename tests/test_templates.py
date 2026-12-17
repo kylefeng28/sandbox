@@ -44,8 +44,9 @@ class TemplateTests(unittest.TestCase):
     def test_untrusted(self):
         pol = templates.load("untrusted", home="/h", cwd="/w")
         self.assertEqual(pol.root, "allowlist")
-        self.assertEqual(pol.workspace.mode, "tmp-overlay")
-        self.assertEqual(policy.decide(pol, "/h/foo").rule.mode, "tmp-overlay")
+        self.assertEqual(pol.workspace.mode, "overlay")
+        # No rule exposes the real $HOME: the allowlist root provides an empty scratch home.
+        self.assertIsNone(policy.decide(pol, "/h/foo"))
         self.assertEqual(policy.decide(pol, "/h/.ssh/k").rule.mode, "deny")
 
     def test_user_dir_wins(self):

@@ -2,7 +2,7 @@
 
 A tool for running agents, harnesses and untrusted programs in a **semi-sandboxed environment** on Linux (first) and macOS (later), without VMs or containers. It manages bubblewrap, overlayfs and (optionally) Anthropic's sandbox-runtime (`srt`) for you, with presets, per-instance state and dynamic policy changes.
 
-> **Status:** design. See [`TASKS.md`](TASKS.md) for milestones and task tracking.
+> **Status:** M0–M4 implemented on Linux (bwrap and srt backends); see [`TASKS.md`](TASKS.md). Not yet verified on real macOS, and `sb learn` has only been tested against fixture traces because `strace` was unavailable. Known gaps are listed in [`TASKS.md`](TASKS.md#known-gaps).
 
 ## 1. Goals and non-goals
 
@@ -210,7 +210,7 @@ Built-in presets:
 | `lang-python` / `lang-node` / `lang-rust` | caches and toolchain dirs (`~/.cache/uv`, `~/.npm`, `~/.cargo`, `~/.rustup`, ...) |
 | `git` | `~/.gitconfig` (ro) |
 | `deny-secrets` | `~/.ssh`, `~/.gnupg`, `~/.netrc`, browser profiles, `~/.config/gcloud`, keyrings, shell history, `**/.env*` |
-| `untrusted` | allowlist root, `tmp-overlay` on `$HOME`, net none, strict env, seccomp, limits |
+| `untrusted` | allowlist root, `overlay` workspace (reviewable; `sb run` makes it ephemeral), empty scratch `$HOME` (the real home is not exposed), net none, strict env, seccomp, limits |
 
 ## 10. CLI sketch
 
@@ -226,7 +226,7 @@ sb deny  NAME PATH
 sb net   NAME none|full
 sb policy NAME [--explain PATH] [--backend srt --check]
 sb diff NAME [--stat]
-sb commit NAME [PATHS...] [--yes]
+sb commit NAME [PATHS...] [--allow-flagged]   # flagged files need a TTY prompt or --allow-flagged; --yes never covers them
 sb reset NAME [PATHS...]
 sb fork NAME NEW
 sb rebase NAME

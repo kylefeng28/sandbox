@@ -28,7 +28,7 @@ commands (each other line runs in a fresh sandbox against the current policy):
   :net none|full                set network mode
   :policy [--explain PATH]      show the resolved policy / explain a path
   :diff [--stat]                show overlay changes
-  :commit [PATHS] [--yes]       apply overlay changes to the real filesystem
+  :commit [PATHS] [--allow-flagged]     apply overlay changes to the real filesystem
   :reset [PATHS]                discard overlay changes
   :status                       show instance status
   :help                         this text
@@ -127,8 +127,10 @@ class Repl:
         elif cmd == "commit":
             yes = "--yes" in a
             force = "--force" in a
-            paths = [x for x in a if x not in ("--yes", "--force")]
-            self._delegate(cli._commit_cmd, paths=paths, yes=yes, force=force)
+            allow_flagged = "--allow-flagged" in a
+            paths = [x for x in a if x not in ("--yes", "--force", "--allow-flagged")]
+            self._delegate(cli._commit_cmd, paths=paths, yes=yes, force=force,
+                           allow_flagged=allow_flagged)
         elif cmd == "reset":
             self._delegate(cli._reset_cmd, paths=a)
         elif cmd == "status":
