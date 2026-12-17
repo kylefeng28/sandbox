@@ -96,6 +96,7 @@ class ReplUnitTest(ReplBase):
         d = self.t / "x"
         lines = [f":allow {d}", f":deny {d}", f":revoke {d}", ":net full", ":net none",
                  ":policy", f":policy --explain {d}", ":status", ":diff", ":diff --stat",
+                 ":diff --stat --include-non-workspace", ":commit --include-non-workspace",
                  ":reset", ":commit --yes", ":help", ":bogus", ":allow", ":net maybe"]
         rc, out, err, _, _ = self.drive(lines, self.fake)
         self.assertEqual(rc, 0)

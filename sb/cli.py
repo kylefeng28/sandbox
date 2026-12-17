@@ -96,12 +96,11 @@ def _exec_cmd(args: argparse.Namespace) -> int:
     return launch.cmd_exec(args)
 
 
-def _overlay_rules(inst):
+def _overlay_rules(inst, pol):
     """[(rule_path, lower_dir, upper_dir, work_dir)] for every persistent overlay rule.
 
     ``rule_path`` is the SANDBOX path (keys uppers, snapshots and user PATHS);
     ``lower_dir`` is the HOST directory (the bind source when remapped)."""
-    pol = inst.policy()
     rules = list(pol.rules)
     if pol.workspace is not None:
         rules.append(pol.workspace)
@@ -114,14 +113,12 @@ def _overlay_rules(inst):
     return [(a, b, c, d) for a, b, c, d in out]
 
 
-def _select(inst, rules, paths):
+def _select(ws, rules, paths):
     """Route PATHS to rules: absolute -> containing rule; relative -> the
     workspace rule if it is an overlay, else every rule.  Returns
     {rule_path: [paths]} (rules without paths are omitted when PATHS given)."""
     if not paths:
         return {r[0]: None for r in rules}
-    pol = inst.policy()
-    ws = pol.workspace.path if pol.workspace is not None else None
     routed: dict = {}
     for p in paths:
         if p.startswith("/"):
@@ -149,14 +146,16 @@ def _load_for_overlay(name):
     from sb import instance
     try:
         inst = instance.load(name)
-        rules = _overlay_rules(inst)
+        pol = inst.policy()
+        rules = _overlay_rules(inst, pol)
+        ws = pol.workspace.path if pol.workspace and pol.workspace.mode == "overlay" else None
     except instance.InstanceError as e:
         print(f"sb: {e}", file=sys.stderr)
-        return None, None
+        return None, None, None
     if not rules:
         print(f"sb: {name} has no overlay rules", file=sys.stderr)
-        return None, None
-    return inst, rules
+        return None, None, None
+    return inst, rules, ws
 
 
 def _git_summary(cl, upper, internals, ignored) -> str:
@@ -182,7 +181,7 @@ def _git_summary(cl, upper, internals, ignored) -> str:
 
 def _diff_cmd(args: argparse.Namespace) -> int:
     from sb import overlay
-    inst, rules = _load_for_overlay(args.name)
+    inst, rules, ws = _load_for_overlay(args.name)
     if inst is None:
         return 2
     from sb import gitws
@@ -191,6 +190,11 @@ def _diff_cmd(args: argparse.Namespace) -> int:
         changes = overlay.walk_upper(upper, lower) if os.path.isdir(upper) else []
         total += len(changes)
         if changes:
+            if rule != ws and not args.include_non_workspace:
+                print(f"== {rule} (outside workspace, use --include-non-workspace for details)")
+                for change in changes:
+                    print(f"  {change.kind:<15} {change.rel_path}")
+                continue
             if len(rules) > 1:
                 print(f"== {rule}")
             cl = gitws.Classifier(lower, upper)
@@ -205,11 +209,18 @@ def _diff_cmd(args: argparse.Namespace) -> int:
 
 def _commit_cmd(args: argparse.Namespace) -> int:
     from sb import overlay, gitws
-    inst, rules = _load_for_overlay(args.name)
+    inst, rules, ws = _load_for_overlay(args.name)
     if inst is None:
         return 2
     try:
-        routed = _select(inst, rules, args.paths)
+        routed = _select(ws, rules, args.paths)
+        if not args.include_non_workspace:
+            if ws is None:
+                raise ValueError("no workspace overlay to commit; use --include-non-workspace "
+                                 "to apply other overlays")
+            if args.paths and any(rule != ws for rule in routed):
+                raise ValueError("paths outside the workspace require --include-non-workspace")
+            routed = {ws: routed[ws]}
     except ValueError as e:
         print(f"sb: {e}", file=sys.stderr)
         return 2
@@ -278,11 +289,11 @@ def _commit_cmd(args: argparse.Namespace) -> int:
 
 def _reset_cmd(args: argparse.Namespace) -> int:
     from sb import overlay
-    inst, rules = _load_for_overlay(args.name)
+    inst, rules, ws = _load_for_overlay(args.name)
     if inst is None:
         return 2
     try:
-        routed = _select(inst, rules, args.paths)
+        routed = _select(ws, rules, args.paths)
         n = 0
         for rule, _lower, upper, work in rules:
             if rule not in routed or not os.path.isdir(upper):
@@ -483,12 +494,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --show -t: workspace directory (default: cwd)")
     sp.set_defaults(func=_policy_cmd)
 
-    sp = add("diff", "show overlay changes")
+    sp = add("diff", "show workspace changes and list changes in other overlays")
+    sp.add_argument("--include-non-workspace", action="store_true",
+                    help="also show full diffs for other directory overlays")
     sp.add_argument("name")
     sp.add_argument("--stat", action="store_true")
     sp.set_defaults(func=_diff_cmd)
 
-    sp = add("commit", "commit overlay changes to the real filesystem")
+    sp = add("commit", "apply workspace overlay changes to the real filesystem")
+    sp.add_argument("--include-non-workspace", action="store_true",
+                    help="also allow changes from other directory overlays")
     sp.add_argument("name")
     sp.add_argument("paths", nargs="*")
     sp.add_argument("--yes", action="store_true",

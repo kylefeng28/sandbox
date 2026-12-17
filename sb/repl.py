@@ -27,8 +27,8 @@ commands (each other line runs in a fresh sandbox against the current policy):
   :revoke PATH                  drop the override for PATH
   :net none|full                set network mode
   :policy [--explain PATH]      show the resolved policy / explain a path
-  :diff [--stat]                show overlay changes
-  :commit [PATHS] [--allow-flagged]     apply overlay changes to the real filesystem
+  :diff [--stat] [--include-non-workspace]     review workspace changes
+  :commit [PATHS] [--allow-flagged] [--include-non-workspace]     apply workspace changes
   :reset [PATHS]                discard overlay changes
   :status                       show instance status
   :help                         this text
@@ -124,16 +124,18 @@ class Repl:
             self._delegate(cli._policy_cmd, template=None, explain=a[1] if a else None,
                            check=False, backend=None, json=False)
         elif cmd == "diff":
-            if a not in ([], ["--stat"]):
-                return usage("diff [--stat]")
-            self._delegate(cli._diff_cmd, stat=bool(a))
+            if set(a) - {"--stat", "--include-non-workspace"}:
+                return usage("diff [--stat] [--include-non-workspace]")
+            self._delegate(cli._diff_cmd, stat="--stat" in a,
+                           include_non_workspace="--include-non-workspace" in a)
         elif cmd == "commit":
             yes = "--yes" in a
             force = "--force" in a
             allow_flagged = "--allow-flagged" in a
-            paths = [x for x in a if x not in ("--yes", "--force", "--allow-flagged")]
+            paths = [x for x in a if x not in ("--yes", "--force", "--allow-flagged",
+                                              "--include-non-workspace")]
             self._delegate(cli._commit_cmd, paths=paths, yes=yes, force=force,
-                           allow_flagged=allow_flagged)
+                           allow_flagged=allow_flagged, include_non_workspace="--include-non-workspace" in a)
         elif cmd == "reset":
             self._delegate(cli._reset_cmd, paths=a)
         elif cmd == "status":

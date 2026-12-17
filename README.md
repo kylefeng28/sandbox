@@ -141,13 +141,20 @@ sb create NAME -t TEMPLATE [--workspace SRC[:DST]] [--backend {bwrap,srt}]
 sb launch NAME [--repl] [--backend {bwrap,srt,auto}] [-- CMD...]
 sb exec NAME [--backend {bwrap,srt,auto}] -- CMD...
 sb allow NAME (PATH | SRC:DST) [--ro | --rw | --overlay]
-sb commit NAME [PATHS...] [--allow-flagged] [--force] [--include-ignored]
+sb diff NAME [--stat] [--include-non-workspace]
+sb commit NAME [PATHS...] [--include-non-workspace] [--allow-flagged] [--force] [--include-ignored]
 sb git-fetch NAME [--wip] [--dry-run]
 sb policy [NAME | -t TEMPLATE] [--explain PATH] [--backend {bwrap,srt} --check] [--json] [--show {bwrap,srt} [--show-runtime] [--workspace SRC[:DST]]]
 sb unset NAME PATH [--recursive]
 sb template [ls|show|new|edit] [NAME] [--resolved] [--extends A,B] [--from NAME]
 ```
 </details>
+
+By default, `sb diff` shows full workspace changes and lists changed paths in other directory overlays.
+`sb commit` applies only workspace changes. Pass `--include-non-workspace` to either command to
+include other directory overlays. To apply just one outside file, use its absolute sandbox path,
+for example `sb commit agent /data/result.txt --include-non-workspace`. Without paths, the flag
+includes every directory overlay. Standalone `file-overlay` copies stay private.
 
 ## Templates
 
