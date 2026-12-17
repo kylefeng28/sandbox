@@ -1,0 +1,52 @@
+name = "base"
+description = "Read-only system dirs, PATH dirs, no network, env allowlist"
+net = { mode = "none" }
+
+[[path]]
+path = "/usr"
+mode = "ro"
+[[path]]
+path = "/bin"
+mode = "ro"
+[[path]]
+path = "/sbin"
+mode = "ro"
+[[path]]
+path = "/lib"
+mode = "ro"
+[[path]]
+path = "/lib32"
+mode = "ro"
+[[path]]
+path = "/lib64"
+mode = "ro"
+[[path]]
+path = "/etc/ssl"
+mode = "ro"
+[[path]]
+path = "/etc/ca-certificates"
+mode = "ro"
+[[path]]
+path = "/etc/resolv.conf"
+mode = "ro"
+[[path]]
+path = "/etc/hosts"
+mode = "ro"
+[[path]]
+path = "/etc/passwd"
+mode = "ro"
+[[path]]
+path = "/etc/group"
+mode = "ro"
+[[path]]
+path = "/etc/ld.so.cache"
+mode = "ro"
+[[path]]
+path = "/etc/alternatives"
+mode = "ro"
+[[path]]
+path = "@PATH"
+mode = "ro"
+
+[env]
+allow = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TERM", "COLORTERM", "TZ", "TMPDIR"]

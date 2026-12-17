@@ -1,0 +1,29 @@
+name    = "my-sandbox"
+description = "Example: trusted harness with overlay workspace"
+extends = ["base", "claude", "lang-python", "git", "deny-secrets"]
+backend = "bwrap"
+root    = "permissive"
+
+[workspace]
+path = "$CWD"
+mode = "overlay"
+
+[[path]]
+path = "~/data/reference"
+mode = "ro"
+
+[[path]]
+path = "~/.aws"
+mode = "deny"
+
+[net]
+mode = "none"
+
+[env]
+allow = ["EDITOR"]
+set   = { SB_ACTIVE = "1" }
+
+[limits]
+memory = "4G"
+tasks  = 512
+timeout = "2h"

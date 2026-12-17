@@ -1,0 +1,8 @@
+name = "git"
+description = "Git config (read-only)"
+[[path]]
+path = "~/.gitconfig"
+mode = "ro"
+[[path]]
+path = "~/.config/git"
+mode = "ro"

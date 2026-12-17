@@ -14,3 +14,6 @@ sb = "sb.cli:main"
 
 [tool.setuptools]
 packages = ["sb"]
+
+[tool.setuptools.package-data]
+sb = ["templates/*.toml"]

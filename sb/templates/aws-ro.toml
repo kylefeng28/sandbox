@@ -1,0 +1,5 @@
+name = "aws-ro"
+description = "AWS credentials, read-only"
+[[path]]
+path = "~/.aws"
+mode = "ro"

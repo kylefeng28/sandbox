@@ -1,0 +1,8 @@
+name = "opencode"
+description = "opencode state"
+[[path]]
+path = "~/.config/opencode"
+mode = "rw"
+[[path]]
+path = "~/.local/share/opencode"
+mode = "rw"

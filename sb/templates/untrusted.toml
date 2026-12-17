@@ -1,0 +1,22 @@
+name = "untrusted"
+description = "Strict sandbox for unknown code: allowlist root, throwaway $HOME, no net"
+extends = ["base", "deny-secrets"]
+root = "allowlist"
+net = { mode = "none" }
+
+[workspace]
+path = "$CWD"
+mode = "tmp-overlay"
+
+[[path]]
+path = "$HOME"
+mode = "tmp-overlay"
+
+[env]
+allow = ["PATH", "HOME", "LANG", "TERM"]
+set = { SB_ACTIVE = "1" }
+
+[limits]
+memory = "2G"
+tasks = 256
+timeout = "1h"

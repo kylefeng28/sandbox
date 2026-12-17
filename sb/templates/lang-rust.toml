@@ -1,0 +1,8 @@
+name = "lang-rust"
+description = "Rust toolchain and caches"
+[[path]]
+path = "~/.cargo"
+mode = "rw"
+[[path]]
+path = "~/.rustup"
+mode = "ro"

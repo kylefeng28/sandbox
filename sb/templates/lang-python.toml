@@ -1,0 +1,14 @@
+name = "lang-python"
+description = "Python toolchain and caches"
+[[path]]
+path = "~/.cache/uv"
+mode = "rw"
+[[path]]
+path = "~/.cache/pip"
+mode = "rw"
+[[path]]
+path = "~/.local/share/uv"
+mode = "ro"
+[[path]]
+path = "~/.pyenv"
+mode = "ro"
