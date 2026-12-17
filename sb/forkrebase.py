@@ -101,9 +101,11 @@ def _pin_fork(repo: str, new: str, base: str):
 # ------------------------------------------------------------------ rebase
 
 def _rule_map(pol: P.Policy) -> dict:
-    m = {r.path: r.mode for r in pol.rules}
+    def lab(r):   # a changed bind source is a change too
+        return f"{r.mode} (from {r.src})" if r.remapped else r.mode
+    m = {r.path: lab(r) for r in pol.rules}
     if pol.workspace is not None:
-        m[pol.workspace.path] = pol.workspace.mode
+        m[pol.workspace.path] = lab(pol.workspace)
     return m
 
 
@@ -135,7 +137,9 @@ def rebase(name: str) -> list:
     if not tpl:
         raise I.InstanceError(f"{name}: no template recorded in state.json")
     try:
-        new = templates.load(tpl, workspace=st.get("workspace"))
+        # keep the bind remap (workspace SRC:DST) across a rebase
+        new = templates.load(tpl, workspace=st.get("workspace"),
+                             workspace_source=st.get("workspace_source"))
     except (KeyError, P.PolicyError) as e:
         raise I.InstanceError(f"cannot rebase {name}: template {tpl!r}: "
                               f"{e.args[0] if isinstance(e, KeyError) else e}") from None

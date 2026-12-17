@@ -485,13 +485,27 @@ def cmd_learn(args) -> int:
     if not cmd:
         print("sb learn: no command given (use: sb learn [-o OUT.toml] -- cmd ...)", file=sys.stderr)
         return 2
+    wsarg = getattr(args, "workspace", None)
+    if wsarg:
+        # learn traces HOST paths into a workspace; a remapped workspace would
+        # make the recorded paths meaningless, so refuse it clearly.
+        try:
+            _s, _d = P.parse_bind(wsarg, allow_relative_src=True)
+        except P.PolicyError:
+            _d = None
+        if _d is not None and os.path.abspath(os.path.expanduser(_s)) != os.path.abspath(os.path.expanduser(_d)):
+            print("sb learn: --workspace SRC:DST (bind mount) is not supported; "
+                  "learn traces host paths, pass a plain directory", file=sys.stderr)
+            return 2
+        if _d is not None:
+            wsarg = _s
+    workspace = os.path.abspath(os.path.expanduser(wsarg or os.getcwd()))
     strace = shutil.which("strace")
     if not strace:
         print(f"sb learn: strace not found; {STRACE_HINT}", file=sys.stderr)
         return 2
     env = dict(os.environ)
     home = env.get("HOME") or os.path.expanduser("~")
-    workspace = os.path.abspath(os.path.expanduser(getattr(args, "workspace", None) or os.getcwd()))
 
     with tempfile.TemporaryDirectory(prefix="sb-learn-") as tmp:
         trace_file = os.path.join(tmp, "trace.txt")

@@ -113,6 +113,16 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def _rmtree(path: Path) -> None:
+    # overlayfs work dirs keep a mode-000 ``work`` subdir after a launch; the
+    # chmod-aware walk handles those (shutil's onerror hook cannot: the failing
+    # call is os.open/scandir, which it re-invoked with the wrong arguments).
+    from sb import overlay
+    try:
+        overlay._chmod_rmtree(str(path))
+        return
+    except OSError:
+        pass
+
     def onerr(func, p, exc):
         # overlay uppers can contain dirs without write/exec permission
         try:
@@ -263,6 +273,8 @@ class Instance:
             "template": st.get("template", pol.name),
             "backend": st.get("backend", pol.backend),
             "workspace": st.get("workspace") or (pol.workspace.path if pol.workspace else None),
+            "workspace_source": (pol.workspace.src if pol.workspace is not None
+                                 and pol.workspace.remapped else None),
             "stale": self.stale,
         }
 
@@ -315,10 +327,13 @@ def create(name: str, template: str, workspace: Optional[str] = None,
         inst = Instance(name, path)
         _atomic_write(inst.snapshot_file, tomlw.dumps(policy_to_dict(pol)))
         _atomic_write(inst.overrides_file, "")
-        git_state = _git_attach(name, pol.workspace.path if pol.workspace else None)
+        # the repo lives at the bind SOURCE on the host, not at the sandbox path
+        git_state = _git_attach(name, pol.workspace.host_path if pol.workspace else None)
         inst.write_state({
             "name": name, "template": template,
-            "workspace": pol.workspace.path if pol.workspace else None,
+            "workspace": pol.workspace.path if pol.workspace else None,   # sandbox path
+            "workspace_source": (pol.workspace.src if pol.workspace and pol.workspace.remapped
+                                 else None),                              # host path if remapped
             "backend": pol.backend,
             "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "launch_hash": None, "last_launch": None,
@@ -422,8 +437,15 @@ def cmd_create(args) -> int:
         return _err(f"create: {e}")
     s = inst.summary()
     print(f"created {inst.name} (template {s['template']}, backend {s['backend']}, "
-          f"workspace {s['workspace'] or '-'})\n  {inst.path}")
+          f"workspace {_ws_label(s)})\n  {inst.path}")
     return 0
+
+
+def _ws_label(s: dict) -> str:
+    """``DST`` or, for a bind mount, ``SRC -> DST``."""
+    if not s["workspace"]:
+        return "-"
+    return f"{s['workspace_source']} -> {s['workspace']}" if s.get("workspace_source") else s["workspace"]
 
 
 def cmd_rm(args) -> int:
@@ -451,7 +473,7 @@ def cmd_ps(args) -> int:
         try:
             s = i.summary()
             rows.append([s["name"], str(s["template"]), str(s["backend"]),
-                         str(s["workspace"] or "-"), "yes" if s["stale"] else "no"])
+                         _ws_label(s), "yes" if s["stale"] else "no"])
         except (InstanceError, P.PolicyError) as e:
             rows.append([i.name, "?", "?", f"<error: {e}>", "?"])
     print(_table(rows, ["NAME", "TEMPLATE", "BACKEND", "WORKSPACE", "STALE"]))
@@ -475,6 +497,8 @@ def cmd_status(args) -> int:
     print(f"root:        {pol.root}")
     print(f"workspace:   {s['workspace'] or '-'}"
           + (f" ({pol.workspace.mode})" if pol.workspace else ""))
+    if s.get("workspace_source"):
+        print(f"ws source:   {s['workspace_source']}  (host path bind-mounted at the workspace)")
     print(f"net:         {pol.net.mode}")
     print(f"rules:       {len(pol.rules)} path rules, {len(inst.overrides().get('path', []))} override(s)")
     ovp = inst.overrides().get("path", [])

@@ -97,7 +97,10 @@ def _exec_cmd(args: argparse.Namespace) -> int:
 
 
 def _overlay_rules(inst):
-    """[(rule_path, lower_dir, upper_dir)] for every persistent overlay rule."""
+    """[(rule_path, lower_dir, upper_dir, work_dir)] for every persistent overlay rule.
+
+    ``rule_path`` is the SANDBOX path (keys uppers, snapshots and user PATHS);
+    ``lower_dir`` is the HOST directory (the bind source when remapped)."""
     pol = inst.policy()
     rules = list(pol.rules)
     if pol.workspace is not None:
@@ -106,7 +109,7 @@ def _overlay_rules(inst):
     for r in rules:
         if r.mode == "overlay" and r.path not in seen:
             seen.add(r.path)
-            out.append((r.path, r.path, str(inst.upper_dir(r.path)),
+            out.append((r.path, r.host_path, str(inst.upper_dir(r.path)),
                         str(inst.work_dir(r.path))))
     return [(a, b, c, d) for a, b, c, d in out]
 
@@ -135,9 +138,11 @@ def _select(inst, rules, paths):
             for t in targets:
                 routed.setdefault(t, []).append(p)
     from sb import overlay
-    for rule, ps in routed.items():
-        overlay.normalize_paths(ps, rule)   # raises ValueError on traversal
-    return routed
+    # PATHS are in the SANDBOX namespace; validate against the sandbox rule path
+    # (raises ValueError on traversal) and hand on RULE-RELATIVE paths, because
+    # overlay.commit/reset resolve them against the host lower dir, which
+    # differs from the rule path for SRC:DST binds.
+    return {rule: overlay.normalize_paths(ps, rule) for rule, ps in routed.items()}
 
 
 def _load_for_overlay(name):

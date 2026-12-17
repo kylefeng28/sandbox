@@ -70,6 +70,8 @@ Where a backend cannot honor a rule, the compiler must **fail closed with a clea
 | `tmp-overlay` | Same, but the upper dir is ephemeral. | `--tmp-overlay` |
 | `deny` | Path appears nonexistent (masked) | `--tmpfs` over dirs, `--ro-bind /dev/null` over files |
 
+**Source field and projection (bind mounts).** A rule may carry a `source` (TOML; `PathRule.src` in code): the HOST path exposed at the rule's `path`, the SANDBOX path. Without it the mount is the identity. Consumers must keep the two apart: `rule.path` keys the upper/work dirs, snapshots, `PATHS` arguments and `--chdir`; `rule.host_path` is the lower dir, the git repo root, the pin and the commit target. A `deny` applies to its own path and is **projected** onto every sandbox location that exposes the denied host path (glob denies are expanded against the sources). Allows are not projected. The srt backend fails closed on remapped rules. User docs: [TEMPLATES.md](TEMPLATES.md#bind-mounts-srcdst).
+
 **Tokens:** `~`, `$WORKSPACE`, `$HOME`, `@PATH` (expands to every `$PATH` entry), `@harness` (the harness's declared dirs).
 
 **Precedence:** the most specific (longest) path wins. On a tie, `deny` beats `overlay` beats `ro` beats `rw`. Rules are emitted to bwrap sorted by depth, because later mounts shadow earlier ones.
@@ -307,4 +309,4 @@ A **materialized checkout** mode would give each instance a private git dir with
 - `--clean`: no untracked or ignored files from the real dir;
 - `--ignored=cow|snapshot|none` for build artifacts, and carrying uncommitted tracked changes in as a snapshot (`git stash create`).
 
-It depends on bind mounts whose source differs from the destination (with deny rules projected through the remap) so that absolute paths in venvs and build caches stay valid. The overlay-based design above is the intended approach until drift or the missing clean mode causes real problems.
+It depends on bind mounts whose source differs from the destination (with deny rules projected through the remap) so that absolute paths in venvs and build caches stay valid. That prerequisite now exists (§3, M6.2/M6.3: `SRC:DST`, remap-aware diff/commit/git-fetch/fork/rebase), so a materialized checkout can be mounted at the real workspace path. The overlay-based design above is the intended approach until drift or the missing clean mode causes real problems.

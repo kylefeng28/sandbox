@@ -47,6 +47,13 @@ sb deny agent ~/data/reference                # and hide it again
 sb launch agent --repl                        # shell-like REPL: :allow, :deny, :net, :diff, :commit ...
 ```
 
+**Mount a directory at a different path** (`SRC:DST`)
+```sh
+sb run --workspace ~/proj:/workspace -t untrusted -- make test
+sb allow agent ~/data:/data --ro              # host ~/data appears at /data
+```
+`sb commit` writes back into the source. Denied paths stay hidden under the new location. See [Bind mounts](docs/TEMPLATES.md#bind-mounts-srcdst).
+
 **See what a policy compiles to**
 ```sh
 sb policy -t untrusted --show bwrap     # the bwrap command (env values hidden)

@@ -48,6 +48,9 @@ class Repl:
         self.interactive = interactive
         inst = I.load(name)
         pol = inst.policy()
+        self.pol = pol
+        # root/cwd live in the SANDBOX namespace (they are passed to --chdir);
+        # anything checked on the host goes through _host()
         self.root = pol.workspace.path if pol.workspace else None
         self.cwd = self.root
         self.run_hash = inst.state().get("launch_hash")
@@ -139,6 +142,11 @@ class Repl:
             self._say(f"unknown command :{cmd} (try :help)", True)
         return True
 
+    def _host(self, sandbox_path: str) -> str:
+        """Host location backing a sandbox path (differs for SRC:DST binds)."""
+        m = P.host_path_of(self.pol, sandbox_path)
+        return m[0] if m else sandbox_path
+
     # ---------------------------------------------------------------- cd
     def _cd(self, args: list) -> None:
         if len(args) > 1:
@@ -152,7 +160,7 @@ class Repl:
         root = self.root.rstrip("/")
         if target != root and not target.startswith(root + "/"):
             self._say(f"cd: {target}: outside the workspace", True)
-        elif not os.path.isdir(target):
+        elif not os.path.isdir(self._host(target)):
             self._say(f"cd: {target}: not a directory", True)
         else:
             self.cwd = target

@@ -247,22 +247,29 @@ def import_bundle(repo: str, name: str, bundle: str, wip: bool, dry_run: bool) -
 # ---------------------------------------------------------- orchestration
 
 def git_workspace(inst: I.Instance) -> tuple:
-    """(workspace path, upper dir) for the overlay workspace that is a git repo."""
+    """(sandbox path, host repo path, upper dir) of the overlay workspace that is a git repo.
+
+    With a bind mount the two paths differ: git runs INSIDE the sandbox at the
+    sandbox path (and the upper dir is keyed by it), but the REAL repo that
+    receives refs is the bind source on the host."""
     pol = inst.policy()
     ws = pol.workspace
     if ws is None or ws.mode != "overlay":
         raise GitFetchError("this instance has no overlay workspace")
-    gd = os.path.join(ws.path, ".git")
+    gd = os.path.join(ws.host_path, ".git")
     if os.path.islink(gd) or not os.path.isdir(gd):
-        raise GitFetchError(f"{ws.path} is not a git repository with a .git directory "
+        raise GitFetchError(f"{ws.host_path} is not a git repository with a .git directory "
                             "(worktrees and submodule checkouts are not supported)")
-    return ws.path, str(inst.upper_dir(ws.path))
+    return ws.path, ws.host_path, str(inst.upper_dir(ws.path))
 
 
-def _run_in_sandbox(name: str, ws: str, bname: str, wip: bool) -> subprocess.CompletedProcess:
+def _run_in_sandbox(name: str, ws: str, bname: str, wip: bool,
+                    host_cwd: Optional[str] = None) -> subprocess.CompletedProcess:
+    # ws is the sandbox path (script cd's there inside the sandbox); the host
+    # process cwd must be a directory that exists on the host.
     argv = [sys.executable, "-m", "sb", "exec", name, "--", "sh", "-c", SCRIPT, "sb-git-fetch",
             ws, bname, "1" if wip else "0"]
-    return subprocess.run(argv, cwd=ws, shell=False, stdin=subprocess.DEVNULL,
+    return subprocess.run(argv, cwd=host_cwd or ws, shell=False, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, errors="replace", timeout=3600)
 
 
@@ -271,14 +278,14 @@ def git_fetch(name: str, wip: bool = False, dry_run: bool = False) -> list:
         raise GitFetchError(f"invalid instance name {name!r}")
     try:
         inst = I.load(name)
-        ws, upper = git_workspace(inst)
+        ws, host_ws, upper = git_workspace(inst)
     except I.InstanceError as e:
         raise GitFetchError(str(e)) from None
     bname = f"sb-export-{secrets.token_hex(8)}.bundle"
     expected = os.path.join(upper, ".git", bname)
     tmp = tempfile.mkdtemp(prefix="sb-gitfetch-")
     try:
-        r = _run_in_sandbox(name, ws, bname, wip)
+        r = _run_in_sandbox(name, ws, bname, wip, host_ws)
         if r.returncode == 127:
             raise GitFetchError("git is not available inside the sandbox (add it to the "
                                 "template's readable paths)")
@@ -288,7 +295,7 @@ def git_fetch(name: str, wip: bool = False, dry_run: bool = False) -> list:
         path = bundle_path_in_upper(upper, bname)
         copy = read_bundle(path, tmp)
         try:
-            changes = import_bundle(ws, name, copy, wip, dry_run)
+            changes = import_bundle(host_ws, name, copy, wip, dry_run)  # REAL repo = source
         finally:
             _unlink_verified(path)
         return changes

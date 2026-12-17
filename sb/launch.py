@@ -97,7 +97,8 @@ def _update_snapshots(inst: I.Instance, rules) -> None:
     st = inst.state()
     snap = st.get("lower_snapshot") or {}
     for r in rules:
-        new = snapshot_lower(os.path.realpath(r.path), inst.upper_dir(r.path))
+        # lower dir is the HOST source; upper/snapshot keys use the sandbox path
+        new = snapshot_lower(os.path.realpath(r.host_path), inst.upper_dir(r.path))
         snap[r.path] = merge_snapshot(snap.get(r.path), new)
     inst.update_state(lower_snapshot=snap)
 

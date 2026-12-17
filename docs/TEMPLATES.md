@@ -67,6 +67,45 @@ Unknown keys are errors, with a suggestion.
 
 When several rules match a path, the most specific (longest) path wins. On a tie, `deny` beats `overlay` beats `ro` beats `rw`. In a one-shot `sb run`, every `overlay` becomes `tmp-overlay`.
 
+## Bind mounts (SRC:DST)
+
+A rule can expose a host directory at a **different** path inside the sandbox. `path` is the sandbox path and `source` is the host path. The key applies to `[workspace]` and to `[[path]]`:
+
+```toml
+[workspace]
+source = "~/proj"        # host directory...
+path   = "/workspace"    # ...appears here
+mode   = "overlay"
+
+[[path]]
+path   = "/data"
+source = "~/datasets/v2"
+mode   = "ro"
+```
+
+On the CLI use `SRC:DST` (escape a literal colon in a path as `\:`):
+
+```sh
+sb run --workspace ~/proj:/workspace -t untrusted -- make test
+sb create agent -t untrusted --workspace ~/proj:/workspace
+sb allow agent ~/data:/data --ro          # grant a bind mount
+sb revoke agent /data                     # revoke by the SANDBOX path
+```
+
+Everything that talks about "the path" in a rule (`sb diff`, `sb commit PATHS`, `--explain`) uses the **sandbox** path. `sb status` and `sb ps` show `SRC -> DST`. `sb commit` writes into SRC, never into DST on the host. A git workspace is pinned and fetched in SRC.
+
+A typical use is a venv or build cache with absolute paths baked in: copy the tree, then mount the copy at the original path (`--workspace /copy:/orig`) and the absolute references keep resolving.
+
+**Deny rules are projected.** A `deny` applies to its own path **and** to every sandbox location that exposes the denied host path. If `~` is mounted at `/mnt/h`, `deny ~/.ssh` also hides `/mnt/h/.ssh`. Glob denies (`**/.env*`) are expanded against the source directories.
+
+**Not supported**
+
+- The `srt` backend (it cannot remap paths). It fails closed with a clear error; use bwrap or mount at the original path.
+- `sb allow` with a relative SRC (only `--workspace` accepts one).
+- Sources or destinations that are globs or `@` tokens, a `deny` or `unset` rule with a `source`, and mounting over `/proc`, `/dev` or `/`.
+- Projection of *allows*: granting `~/proj` at `/a` does not make `/b` (another mount of a parent) readable.
+- `sb learn --workspace SRC:DST`.
+
 ## Tokens and globs
 
 | Token | Expands to |
