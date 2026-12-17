@@ -25,6 +25,26 @@ def _doctor_cmd(args: argparse.Namespace) -> int:
     return doctor.run(args)
 
 
+def _create_cmd(args: argparse.Namespace) -> int:
+    from sb import instance
+    return instance.cmd_create(args)
+
+
+def _rm_cmd(args: argparse.Namespace) -> int:
+    from sb import instance
+    return instance.cmd_rm(args)
+
+
+def _ps_cmd(args: argparse.Namespace) -> int:
+    from sb import instance
+    return instance.cmd_ps(args)
+
+
+def _status_cmd(args: argparse.Namespace) -> int:
+    from sb import instance
+    return instance.cmd_status(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sb", description="Semi-sandboxed environments (bwrap/srt + overlayfs).")
     sub = p.add_subparsers(dest="command", metavar="COMMAND")
@@ -52,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-t", "--template")
     sp.add_argument("--workspace", default=".")
     sp.add_argument("--backend", choices=["bwrap", "srt"])
+    sp.set_defaults(func=_create_cmd)
 
     sp = add("launch", "launch a shell (or REPL) in a sandbox", cmd_rest=True)
     sp.add_argument("name")
@@ -60,9 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("exec", "run a command in a sandbox", cmd_rest=True)
     sp.add_argument("name")
 
-    add("ps", "list running sandboxes")
+    sp = add("ps", "list sandbox instances")
+    sp.set_defaults(func=_ps_cmd)
     sp = add("status", "show sandbox status")
     sp.add_argument("name", nargs="?")
+    sp.set_defaults(func=_status_cmd)
 
     sp = add("allow", "grant a path permission")
     sp.add_argument("name")
@@ -108,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("rm", "remove a sandbox instance")
     sp.add_argument("name")
+    sp.set_defaults(func=_rm_cmd)
 
     add("learn", "trace a command and propose a policy", cmd_rest=True)
     sp = add("doctor", "check the environment")
