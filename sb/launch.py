@@ -40,6 +40,7 @@ from sb import backends
 from sb import instance as I
 from sb import policy as P
 from sb import limits as L
+from sb import ptybridge
 from sb import seccomp as S
 from sb.backends.base import BackendError, LaunchContext, rule_id
 from sb.backends.bwrap import BwrapBackend
@@ -176,6 +177,9 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
     if real == "srt":
         return _run_instance_srt(inst, cmd, env, cwd)
     sfd, popen_kw = S.setup(pol0)
+    use_pty = ptybridge.have_tty()
+    if use_pty:  # M1.7: own pty + ctty helper instead of the user's real tty
+        cmd = ptybridge.wrap_command(cmd, env)
     try:
         argv, pol, orules = prepare(inst, cmd, env, seccomp_fd=sfd, cwd=cwd)
     except BaseException:
@@ -198,13 +202,17 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
     sys.stdout.flush()
     sys.stderr.flush()
     try:
-        proc = subprocess.Popen(argv, **popen_kw)
+        if use_pty:
+            rc = ptybridge.run_bridged(argv, **popen_kw)
+        else:
+            proc = subprocess.Popen(argv, **popen_kw)
     except OSError as e:
         raise BackendError(f"cannot run {bin_}: {e}") from None
     finally:
         if sfd is not None:
             os.close(sfd)
-    rc = _wait(proc)
+    if not use_pty:
+        rc = _wait(proc)
     _update_snapshots(inst, orules)
     if rc < 0:
         rc = 128 - rc

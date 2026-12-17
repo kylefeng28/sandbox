@@ -130,7 +130,7 @@ Templates live in `~/.config/sb/templates/*.toml`, with built-ins shipped in the
 | bwrap can't take globs | Expand at launch. Files created later aren't covered, which is another reason to use overlay and review. |
 | Harness needs `~/.aws` but untrusted code mustn't see it | Different cred sets per template. For tool-only sandboxes the harness stays outside (see §8). |
 | Env leaks (`AWS_*`, `GITHUB_TOKEN`, ...) | **Env allowlist** (`PATH`, `HOME`, `LANG`, `TERM`, ... plus template additions). Never a denylist. |
-| TIOCSTI keystroke injection | `--new-session` |
+| TIOCSTI keystroke injection | `--new-session`. It drops the controlling tty, so interactive runs (stdin and stdout are TTYs) give the sandbox its own pty (`sb/ptybridge.py`). The slave is stdio, a stdlib helper inside the sandbox does `setsid` + `TIOCSCTTY` for job control, and the parent bridges the real tty (raw mode, SIGWINCH). The sandbox only sees the pty slave, so TIOCSTI can inject only into its own pty. This needs `python3` on the sandbox PATH; without it, the shell has no job control. Non-TTY runs are unchanged. |
 | Host process visibility / ptrace | `--unshare-pid --proc /proc` |
 | Orphans | `--die-with-parent` |
 | Dangerous syscalls | seccomp: block `ptrace`, `io_uring_*`, `keyctl`, `userfaultfd`, `kexec_*`, `bpf`, and `unshare`/`clone` with `CLONE_NEWUSER` unless nested sandboxing is wanted |

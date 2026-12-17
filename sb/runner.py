@@ -19,6 +19,7 @@ from typing import Mapping, Optional, Sequence
 from sb import backends
 from sb import limits as L
 from sb import policy as P
+from sb import ptybridge
 from sb import seccomp as S
 from sb import templates
 from sb.backends.base import BackendError, LaunchContext
@@ -74,6 +75,9 @@ def run(args) -> int:
         name = backends.resolve_name(getattr(args, "backend", None) or pol.backend, pol)
         if name == "srt":
             return _run_srt(pol, cmd, env)
+        use_pty = ptybridge.have_tty()  # M1.7: own pty + ctty helper
+        if use_pty:
+            cmd = ptybridge.wrap_command(cmd, env)
         argv = build_argv(args.template, cmd, workspace=args.workspace,
                           net=getattr(args, "net", None), seccomp=True, limits=True)
     except (P.PolicyError, BackendError, L.LimitsError) as e:
@@ -81,6 +85,15 @@ def run(args) -> int:
         return 2
     sys.stdout.flush()
     sys.stderr.flush()
+    if use_pty:
+        fds = ()
+        if "--seccomp" in argv:  # Popen closes fds; keep the filter fd open
+            fds = (int(argv[argv.index("--seccomp") + 1]),)
+        try:
+            return ptybridge.run_bridged(argv, pass_fds=fds)
+        except OSError as e:
+            print(f"sb run: cannot exec {argv[0]}: {e}", file=sys.stderr)
+            return 127
     try:
         os.execvp(argv[0], argv)
     except OSError as e:

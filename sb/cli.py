@@ -345,6 +345,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
     sp.set_defaults(func=_exec_cmd)
 
+    sp = add("serve", "serve a unix-socket exec endpoint for an instance")
+    sp.add_argument("name")
+    sp.add_argument("--socket", metavar="PATH", help="default: $XDG_RUNTIME_DIR/sb/NAME.sock")
+    sp.set_defaults(func=lambda a: __import__("sb.serve", fromlist=["cmd_serve"]).cmd_serve(a))
+
     sp = add("ps", "list sandbox instances")
     sp.set_defaults(func=_ps_cmd)
     sp = add("status", "show sandbox status")
