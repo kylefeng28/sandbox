@@ -38,6 +38,7 @@ from typing import Optional, Sequence
 
 from sb import instance as I
 from sb import policy as P
+from sb import limits as L
 from sb import seccomp as S
 from sb.backends.base import BackendError, LaunchContext, rule_id
 from sb.backends.bwrap import BwrapBackend
@@ -110,7 +111,7 @@ def bwrap_version(bwrap_bin: str = "bwrap") -> Optional[str]:
 # ------------------------------------------------------------------- launch
 
 def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bwrap",
-            seccomp_fd: Optional[int] = None):
+            seccomp_fd: Optional[int] = None, cwd: Optional[str] = None):
     """Create overlay dirs and return ``(argv, policy, overlay_rules)``."""
     env = dict(os.environ if env is None else env)
     pol = inst.policy()
@@ -131,6 +132,8 @@ def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bw
     ctx = LaunchContext(overlays=overlays, scratch_home=scratch)
     argv = BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
                                                  instance_dirs=ctx, seccomp_fd=seccomp_fd)
+    if cwd and "--chdir" in argv:
+        argv[argv.index("--chdir") + 1] = cwd
     return argv, pol, orules
 
 
@@ -142,12 +145,12 @@ def _wait(proc: subprocess.Popen) -> int:
             continue  # the child got SIGINT too (same pgrp); keep waiting
 
 
-def run_instance(name: str, cmd: Sequence[str], env=None) -> int:
+def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = None) -> int:
     """Run ``cmd`` in instance ``name``; returns the exit code."""
     inst = I.load(name)
     sfd, popen_kw = S.setup(inst.policy())
     try:
-        argv, pol, orules = prepare(inst, cmd, env, seccomp_fd=sfd)
+        argv, pol, orules = prepare(inst, cmd, env, seccomp_fd=sfd, cwd=cwd)
     except BaseException:
         if sfd is not None:
             os.close(sfd)
@@ -159,6 +162,12 @@ def run_instance(name: str, cmd: Sequence[str], env=None) -> int:
     inst.update_state(launch_hash=P.policy_hash(pol),
                       last_launch=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                       bwrap_version=bwrap_version(bin_))
+    try:
+        argv = L.apply(argv, pol.limits)  # M2.3 resource limits
+    except L.LimitsError as e:
+        if sfd is not None:
+            os.close(sfd)
+        raise BackendError(str(e)) from None
     sys.stdout.flush()
     sys.stderr.flush()
     try:
@@ -198,9 +207,11 @@ def _run_cli(verb: str, args, cmd: list) -> int:
 
 
 def cmd_launch(args) -> int:
+    if args.cmd[:1] == ["--repl"]:  # argparse REMAINDER swallows a trailing flag
+        args.repl, args.cmd = True, args.cmd[1:]
     if getattr(args, "repl", False):
-        print("sb launch: --repl not implemented", file=sys.stderr)
-        return 2
+        from sb import repl
+        return repl.run(args)
     return _run_cli("launch", args, _strip(args.cmd) or default_shell())
 
 

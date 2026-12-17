@@ -20,7 +20,7 @@ class CliTest(unittest.TestCase):
     def test_stub_exits_2(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = cli.main(["learn", "n"])
+            rc = cli.main(["template", "ls"])
         self.assertEqual(rc, 2)
         self.assertIn("not implemented", err.getvalue())
 

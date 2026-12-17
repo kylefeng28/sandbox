@@ -80,7 +80,7 @@ def normalize_arch(machine: Optional[str] = None) -> str:
     return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m)
 
 
-def build_filter(arch: str, nested: bool = False) -> bytes:
+def build_filter(arch: str, nested: bool = False, allow_ptrace: bool = False) -> bytes:
     """Return the packed ``sock_filter`` array for ``arch`` (x86_64 / aarch64)."""
     arch = normalize_arch(arch)
     if arch not in SYSCALLS:
@@ -103,6 +103,8 @@ def build_filter(arch: str, nested: bool = False) -> bytes:
     if arch == "x86_64":
         ins(BPF_JGE_K, X32_BIT, "kill", None)
     for name in BLOCKLIST:
+        if allow_ptrace and name == "ptrace":   # `sb learn` runs strace
+            continue
         ins(BPF_JEQ_K, nr[name], "eperm", None)
     if not nested:
         ins(BPF_JEQ_K, nr["clone3"], "enosys", None)
@@ -139,9 +141,10 @@ def enabled() -> bool:
             and platform.system() == "Linux" and normalize_arch() in SYSCALLS)
 
 
-def open_filter_fd(policy) -> int:
+def open_filter_fd(policy, allow_ptrace: bool = False) -> int:
     """Memfd holding the filter, rewound and inheritable (for bwrap ``--seccomp``)."""
-    data = build_filter(normalize_arch(), bool(getattr(policy, "nested", False)))
+    data = build_filter(normalize_arch(), bool(getattr(policy, "nested", False)),
+                        allow_ptrace)
     fd = os.memfd_create("sb-seccomp", 0)
     os.write(fd, data)
     os.lseek(fd, 0, os.SEEK_SET)
@@ -149,7 +152,7 @@ def open_filter_fd(policy) -> int:
     return fd
 
 
-def setup(policy) -> tuple:
+def setup(policy, allow_ptrace: bool = False) -> tuple:
     """Single wiring helper: ``(fd_or_None, subprocess_kwargs)``.
 
     Pass ``fd`` as ``seccomp_fd`` to ``build_command`` and ``**kwargs`` to
@@ -159,5 +162,5 @@ def setup(policy) -> tuple:
     """
     if not enabled():
         return None, {}
-    fd = open_filter_fd(policy)
+    fd = open_filter_fd(policy, allow_ptrace)
     return fd, {"pass_fds": (fd,)}

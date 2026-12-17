@@ -39,7 +39,7 @@ Tracking doc for subagents. See [`DESIGN.md`](DESIGN.md) for the full design.
 |---|---|---|---|---|
 | M2.1 | [x] | Strict env handling: allowlist enforcement, `set`, and scrubbing of well-known secret vars, with tests proving `AWS_*` and `GITHUB_TOKEN` don't leak | `sb/backends/bwrap.py` (env only), `tests/test_env.py` | Integration test. |
 | M2.2 | [x] | seccomp filter generation without external deps (hand-built classic BPF, passed via `--seccomp FD`), the blocklist from DESIGN §5, and a `nested` flag | `sb/seccomp.py`, `tests/test_seccomp.py` | Blocked syscalls return EPERM inside the sandbox. A normal workload (python, git, gcc) still runs. |
-| M2.3 | [ ] | Resource limits: `systemd-run --user --scope` wrapper with a `prlimit` fallback, `timeout` | `sb/limits.py`, `tests/test_limits.py` | A memory or time limit kills a runaway process. |
+| M2.3 | [x] | Resource limits: `systemd-run --user --scope` wrapper with a `prlimit` fallback, `timeout` | `sb/limits.py`, `tests/test_limits.py` | A memory or time limit kills a runaway process. |
 
 ## M3: Dynamic policy and tooling
 
@@ -47,14 +47,14 @@ Tracking doc for subagents. See [`DESIGN.md`](DESIGN.md) for the full design.
 |---|---|---|---|---|
 | M3.1 | [x] | `allow`, `deny`, `net` commands editing `overrides.toml`, with a stale marker on running sandboxes | `sb/cli.py` (those commands), `sb/instance.py` (overrides API), `tests/test_overrides.py` | The policy hash changes and `status` shows stale. |
 | M3.2 | [x] | `policy --explain PATH` (which rule decided, and why) and `policy --backend X --check` | `sb/explain.py`, `tests/test_explain.py` | Output names the winning rule and the layers it came from. |
-| M3.3 | [ ] | REPL: `sb launch NAME --repl`, per-command bwrap against the current policy, with `:allow :deny :net :policy :diff :commit :reset :quit` | `sb/repl.py`, `tests/test_repl.py` | Scripted stdin test: `:allow` takes effect on the next command. |
-| M3.4 | [ ] | `learn`: run under strace inside a permissive sandbox, parse the trace, and emit a minimal template TOML | `sb/learn.py`, `tests/test_learn.py` | Output template runs the same command successfully. |
+| M3.3 | [x] | REPL: `sb launch NAME --repl`, per-command bwrap against the current policy, with `:allow :deny :net :policy :diff :commit :reset :quit` | `sb/repl.py`, `tests/test_repl.py` | Scripted stdin test: `:allow` takes effect on the next command. |
+| M3.4 | [x] | `learn`: run under strace inside a permissive sandbox, parse the trace, and emit a minimal template TOML | `sb/learn.py`, `tests/test_learn.py` | Output template runs the same command successfully. |
 
 ## M4: srt backend and platform work
 
 | ID | Status | Task | Owner files | Acceptance |
 |---|---|---|---|---|
-| M4.1 | [ ] | srt backend: IR → srt settings JSON (read the srt README and source for the schema), run via `srt --settings`, and report rules it can't honor (overlay, allowlist root) with an error or a documented emulation | `sb/backends/srt.py`, `tests/test_srt_backend.py` | Golden JSON tests. An integration test is skipped if `srt` is missing. |
+| M4.1 | [x] | srt backend: IR → srt settings JSON (read the srt README and source for the schema), run via `srt --settings`, and report rules it can't honor (overlay, allowlist root) with an error or a documented emulation | `sb/backends/srt.py`, `tests/test_srt_backend.py` | Golden JSON tests. An integration test is skipped if `srt` is missing. |
 | M4.2 | [ ] | Backend selection (`auto`) and `--backend` flag plumbing | `sb/backends/__init__.py`, `sb/cli.py` (flag only) | `auto` prefers bwrap on Linux and srt on macOS. |
 | M4.3 | [ ] | macOS overlay emulation: APFS `clonefile` copy of the workspace, with diff and commit reusing `overlay.py` interfaces | `sb/backends/clone.py` | Documented and unit tested with mocks. Can't be exercised on Linux. |
 | M4.4 | [ ] | `sb serve` (unix-socket exec endpoint) and a Claude Code `PreToolUse` hook example | `sb/serve.py`, `docs/HARNESS.md` | A client can exec in an instance over the socket. |

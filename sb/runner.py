@@ -14,6 +14,7 @@ import os
 import sys
 from typing import Mapping, Optional, Sequence
 
+from sb import limits as L
 from sb import policy as P
 from sb import seccomp as S
 from sb import templates
@@ -36,7 +37,8 @@ def ephemeral_policy(pol: P.Policy, net: Optional[str] = None) -> P.Policy:
 
 def build_argv(template: str, cmd: Sequence[str], *, workspace: Optional[str] = None,
                net: Optional[str] = None, env: Optional[Mapping[str, str]] = None,
-               bwrap_bin: str = "bwrap", seccomp: bool = False) -> list:
+               bwrap_bin: str = "bwrap", seccomp: bool = False,
+               limits: bool = False) -> list:
     env = dict(os.environ if env is None else env)
     if workspace is not None:
         workspace = os.path.abspath(os.path.expanduser(workspace))
@@ -44,9 +46,10 @@ def build_argv(template: str, cmd: Sequence[str], *, workspace: Optional[str] = 
     pol = ephemeral_policy(pol, net)
     # The fd is inheritable, so it survives the os.execvp in run().
     fd = S.setup(pol)[0] if seccomp else None
-    return BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
+    argv = BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
                                                  instance_dirs=LaunchContext(),
                                                  seccomp_fd=fd)
+    return L.apply(argv, pol.limits) if limits else argv  # M2.3 resource limits
 
 
 def run(args) -> int:
@@ -64,8 +67,8 @@ def run(args) -> int:
         return 2
     try:
         argv = build_argv(args.template, cmd, workspace=args.workspace,
-                          net=getattr(args, "net", None), seccomp=True)
-    except (P.PolicyError, BackendError) as e:
+                          net=getattr(args, "net", None), seccomp=True, limits=True)
+    except (P.PolicyError, BackendError, L.LimitsError) as e:
         print(f"sb run: {e}", file=sys.stderr)
         return 2
     sys.stdout.flush()

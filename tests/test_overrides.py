@@ -110,13 +110,21 @@ class OverridesTest(unittest.TestCase):
 
     @unittest.skipUnless(_bwrap_ok(), "bwrap unavailable")
     def test_allow_then_exec_reads(self):
+        # allowlist root: ungranted paths are invisible, so the read must
+        # fail before `sb allow` (my-sandbox has a permissive root)
+        instance.create("e2", "untrusted", str(self.ws))
         d = Path(self.tmp.name) / "secretdata"
         d.mkdir()
         (d / "f.txt").write_text("hello-override")
-        rc, _, _ = self.sb("allow", "e1", str(d), "--ro")
-        self.assertEqual(rc, 0)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        r = subprocess.run([sys.executable, "-m", "sb", "exec", "e1", "--",
+        r0 = subprocess.run([sys.executable, "-m", "sb", "exec", "e2", "--",
+                             "cat", str(d / "f.txt")],
+                            cwd=root, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r0.returncode, 0, "read must fail before `sb allow`")
+        self.assertNotIn("hello-override", r0.stdout)
+        rc, _, _ = self.sb("allow", "e2", str(d), "--ro")
+        self.assertEqual(rc, 0)
+        r = subprocess.run([sys.executable, "-m", "sb", "exec", "e2", "--",
                             "cat", str(d / "f.txt")],
                            cwd=root, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)

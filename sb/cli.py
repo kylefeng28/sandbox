@@ -21,6 +21,11 @@ def _run_cmd(args: argparse.Namespace) -> int:
     return runner.run(args)
 
 
+def _learn_cmd(args: argparse.Namespace) -> int:
+    from sb import learn
+    return learn.cmd_learn(args)
+
+
 def _doctor_cmd(args: argparse.Namespace) -> int:
     from sb import doctor
     return doctor.run(args)
@@ -403,7 +408,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name")
     sp.set_defaults(func=_rm_cmd)
 
-    add("learn", "trace a command and propose a policy", cmd_rest=True)
+    sp = add("learn", "trace a command and propose a policy", cmd_rest=True)
+    sp.add_argument("-o", "--output", help="write the template here (default: stdout)")
+    sp.add_argument("--workspace", default=None)
+    sp.set_defaults(func=_learn_cmd)
     sp = add("doctor", "check the environment")
     sp.set_defaults(func=_doctor_cmd)
     return p
