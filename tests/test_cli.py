@@ -17,16 +17,21 @@ class CliTest(unittest.TestCase):
         for c in COMMANDS:
             self.assertIn(c, out.getvalue())
 
-    def test_stub_exits_2(self):
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            rc = cli.main(["template", "ls"])
+    def test_no_args_prints_usage(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = cli.main([])
         self.assertEqual(rc, 2)
-        self.assertIn("not implemented", err.getvalue())
+        self.assertIn("usage: sb", out.getvalue())
 
-    def test_stub_with_args(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(cli.main(["allow", "n", "/p", "--rw"]), 2)
+    def test_every_command_is_dispatchable(self):
+        import argparse
+        parser = cli.build_parser()
+        sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        for name in COMMANDS:
+            fn = sub.choices[name].get_default("func")
+            self.assertIsNotNone(fn, name)
+            self.assertNotIn("_stub", fn.__qualname__, f"{name} is still a stub")
 
 
 if __name__ == "__main__":

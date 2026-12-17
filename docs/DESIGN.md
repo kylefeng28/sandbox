@@ -50,8 +50,13 @@ Policy IR  (list of PathRule, NetPolicy, EnvPolicy, Limits)
 | deny paths | yes (mask) | yes (denyRead) | yes |
 | overlay / tmp-overlay | **yes** (bwrap ≥ 0.11) | no, emulated with a clone and diff, or unsupported | no, APFS `clonefile` copy |
 | allowlist root | yes | no | partial |
-| network none / full | yes (`--unshare-net`) | yes | yes |
-| seccomp / rlimits | yes | srt-managed | no |
+| network `none` | yes (`--unshare-net`) | yes (empty `allowedDomains`) | yes |
+| network `full` | yes | **no**: srt's schema rejects wildcard domains, only an explicit domain list works (not expressible in a policy; refused) | yes |
+| sb seccomp filter | yes | no (srt applies its own filtering) | no |
+| `[limits]` (memory/tasks/timeout) | yes | **no**: error (refused rather than run unlimited) | no |
+| `nested = true` | yes | ignored, warns only | no |
+
+`backend = "auto"` (also `--backend auto`) picks **bwrap** on Linux when `bwrap` works, and **srt** on macOS. If `auto` lands on srt and the policy uses overlay, an allowlist root or limits, selection fails with an explicit error instead of degrading silently. srt cannot be `execvp`'d (its settings file needs cleanup), so sb runs it as a child process and propagates the exit code (`128+N` for signal `N`).
 
 Where a backend cannot honor a rule, the compiler must **fail closed with a clear message**. It never silently drops a rule. `sb policy NAME --backend srt --check` lists what would be lost.
 

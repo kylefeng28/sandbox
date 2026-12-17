@@ -20,6 +20,7 @@ Tracking doc for subagents. See [`DESIGN.md`](DESIGN.md) for the full design.
 | M0.4 | [x] | Path resolver: follow symlinks for `@PATH` entries and mount real targets ro, glob expansion for deny patterns, and skip missing paths | `sb/resolve.py`, `tests/test_resolve.py` | Test with a temp tree containing symlink chains. |
 | M0.5 | [x] | bwrap backend: IR → argv for `allowlist` and `permissive` roots, all path modes, env allowlist, `--unshare-all --die-with-parent --new-session`, net none/full, minimal `/dev`, `/proc` | `sb/backends/base.py`, `sb/backends/bwrap.py`, `tests/test_bwrap_argv.py` | Golden argv tests. Mount ordering by depth. |
 | M0.6 | [x] | `sb run -t TEMPLATE [--workspace DIR] -- cmd` one-shot (tmp-overlay or ephemeral state), plus `sb doctor` (bwrap ≥ 0.11, userns, kernel, AppArmor restriction, srt and strace presence, overlay support probe) | `sb/cli.py` (run/doctor wiring only), `sb/doctor.py`, `tests/test_integration_run.py` | Integration tests: write outside the workspace is blocked, `~/.ssh` is hidden, net none blocks, workspace is writable in `rw` mode. |
+| M0.7 | [x] | `sb template ls\|show\|new\|edit` (last CLI stub removed) | `sb/template_cmd.py`, `sb/cli.py` (template wiring only), `tests/test_template_cmd.py`, `tests/test_cli.py` | ls lists name/source/description, show `--resolved` flattens, new refuses overwrite, edit copies built-ins and validates. |
 
 ## M1: Instances and overlay
 
@@ -55,8 +56,8 @@ Tracking doc for subagents. See [`DESIGN.md`](DESIGN.md) for the full design.
 | ID | Status | Task | Owner files | Acceptance |
 |---|---|---|---|---|
 | M4.1 | [x] | srt backend: IR → srt settings JSON (read the srt README and source for the schema), run via `srt --settings`, and report rules it can't honor (overlay, allowlist root) with an error or a documented emulation | `sb/backends/srt.py`, `tests/test_srt_backend.py` | Golden JSON tests. An integration test is skipped if `srt` is missing. |
-| M4.2 | [ ] | Backend selection (`auto`) and `--backend` flag plumbing | `sb/backends/__init__.py`, `sb/cli.py` (flag only) | `auto` prefers bwrap on Linux and srt on macOS. |
-| M4.3 | [ ] | macOS overlay emulation: APFS `clonefile` copy of the workspace, with diff and commit reusing `overlay.py` interfaces | `sb/backends/clone.py` | Documented and unit tested with mocks. Can't be exercised on Linux. |
+| M4.2 | [x] | Backend selection (`auto`) and `--backend` flag plumbing | `sb/backends/__init__.py`, `sb/cli.py` (flag only) | `auto` prefers bwrap on Linux and srt on macOS. |
+| M4.3 | [x] | macOS overlay emulation: APFS `clonefile` copy of the workspace, with diff and commit reusing `overlay.py` interfaces | `sb/backends/clone.py` | Documented and unit tested with mocks. Can't be exercised on Linux. |
 | M4.4 | [ ] | `sb serve` (unix-socket exec endpoint) and a Claude Code `PreToolUse` hook example | `sb/serve.py`, `docs/HARNESS.md` | A client can exec in an instance over the socket. |
 | M4.5 | [ ] | Experimental hot-add via `nsenter` and `open_tree`/`move_mount` | `sb/hotadd.py`, `docs/HOTADD.md` | A documented prototype. It may conclude "not viable". |
 

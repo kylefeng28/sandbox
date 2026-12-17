@@ -1,4 +1,6 @@
-"""One-shot ``sb run``: load a template, compile it with the bwrap backend, exec.
+"""One-shot ``sb run``: load a template, compile it with the chosen backend, exec.
+
+bwrap is ``execvp``'d; srt runs as a child process (settings file cleaned up after).
 
 Overlay choice: a one-shot run has no instance and nothing to ``diff``/``commit``
 afterwards, so every ``overlay`` rule (workspace or path) is converted to
@@ -14,12 +16,14 @@ import os
 import sys
 from typing import Mapping, Optional, Sequence
 
+from sb import backends
 from sb import limits as L
 from sb import policy as P
 from sb import seccomp as S
 from sb import templates
 from sb.backends.base import BackendError, LaunchContext
 from sb.backends.bwrap import BwrapBackend
+from sb.backends.srt import SrtBackend
 
 
 def ephemeral_policy(pol: P.Policy, net: Optional[str] = None) -> P.Policy:
@@ -62,10 +66,14 @@ def run(args) -> int:
     if not args.template:
         print("sb run: -t/--template is required", file=sys.stderr)
         return 2
-    if getattr(args, "backend", None) == "srt":
-        print("sb run: srt backend not implemented yet", file=sys.stderr)
-        return 2
     try:
+        env = dict(os.environ)
+        ws = os.path.abspath(os.path.expanduser(args.workspace)) if args.workspace else None
+        pol = ephemeral_policy(templates.load(args.template, workspace=ws, home=env.get("HOME")),
+                               getattr(args, "net", None))
+        name = backends.resolve_name(getattr(args, "backend", None) or pol.backend, pol)
+        if name == "srt":
+            return _run_srt(pol, cmd, env)
         argv = build_argv(args.template, cmd, workspace=args.workspace,
                           net=getattr(args, "net", None), seccomp=True, limits=True)
     except (P.PolicyError, BackendError, L.LimitsError) as e:
@@ -78,3 +86,19 @@ def run(args) -> int:
     except OSError as e:
         print(f"sb run: cannot exec {argv[0]}: {e}", file=sys.stderr)
         return 127
+
+
+def _run_srt(pol: P.Policy, cmd: Sequence[str], env: Mapping[str, str]) -> int:
+    """srt's settings file must be removed afterwards, so no execvp here."""
+    be = SrtBackend()
+    try:
+        argv = be.build_command(pol, list(cmd), env=env, instance_dirs=LaunchContext())
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            return backends.run_child(argv)
+        except OSError as e:
+            print(f"sb run: cannot exec {argv[0]}: {e}", file=sys.stderr)
+            return 127
+    finally:
+        be.cleanup()

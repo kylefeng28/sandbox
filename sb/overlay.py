@@ -150,8 +150,14 @@ def _ftype(m: int) -> int:
     return stat.S_IFMT(m)
 
 
-def walk_upper(upper_dir: str, lower_dir: str) -> list[Change]:
+def walk_upper(upper_dir: str, lower_dir: str,
+               deleted: Optional[Iterable[str]] = None) -> list[Change]:
     """Compare an overlay upper dir against its lower dir.
+
+    ``deleted`` (optional): lower-relative paths to report as ``deleted``
+    without a whiteout node in the upper (used by the macOS clone emulation,
+    where whiteouts cannot be created).  Entries missing from the lower are
+    ignored.
 
     Metadata-only copy-ups (identical content and permission bits) are not
     reported.  Entries beneath an opaque directory are all ``added`` (the
@@ -220,6 +226,11 @@ def walk_upper(upper_dir: str, lower_dir: str) -> list[Change]:
                 emit(MODIFIED, rel, up, low, st)
 
     visit("", False)
+    for rel in sorted(deleted or ()):
+        low = os.path.join(lower_dir, rel)
+        lst = _lstat(low)
+        if lst is not None:
+            emit(DELETED, rel, os.path.join(upper_dir, rel), low, lst)
     return out
 
 
@@ -506,7 +517,8 @@ def _apply(c: Change, lower_dir: str) -> None:
 def commit(upper_dir: str, lower_dir: str, paths: Optional[Iterable[str]] = None, *,
            lower_snapshot: Optional[dict] = None,
            confirm_flagged: Union[Callable[[list], bool], bool, None] = None,
-           force: bool = False, dry_run: bool = False) -> CommitResult:
+           force: bool = False, dry_run: bool = False,
+           deleted: Optional[Iterable[str]] = None) -> CommitResult:
     """Apply upper-dir changes to ``lower_dir`` and drop them from the upper.
 
     ``paths``: lower-relative (or absolute inside ``lower_dir``) selection;
@@ -518,7 +530,8 @@ def commit(upper_dir: str, lower_dir: str, paths: Optional[Iterable[str]] = None
     """
     sel = normalize_paths(paths, lower_dir)
     res = CommitResult(dry_run=dry_run)
-    changes = [c for c in walk_upper(upper_dir, lower_dir) if _selected(c.rel_path, sel)]
+    changes = [c for c in walk_upper(upper_dir, lower_dir, deleted)
+               if _selected(c.rel_path, sel)]
 
     flagged = [c for c in changes if c.flagged_reason]
     allow_flagged = False

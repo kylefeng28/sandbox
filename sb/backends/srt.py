@@ -93,11 +93,12 @@ class SrtBackend(Backend):
     def _preflight(self, policy: Policy, ctx: LaunchContext, seccomp_fd) -> None:
         errors: list = []
         for i in check_backend(policy, "srt"):
-            if i.severity == "error":
+            if i.code == "net":
+                continue  # handled below (an explicit domain list may be supplied)
+            if i.code == "rlimits" and self.allow_unenforced_limits:
+                self._warn(i.message)
+            elif i.severity == "error":
                 errors.append(i.message)
-            elif i.code == "rlimits" and not self.allow_unenforced_limits:
-                errors.append(i.message + " (srt cannot enforce limits; "
-                              "refusing rather than running unlimited)")
             else:
                 self._warn(i.message)
         if seccomp_fd is not None:
@@ -107,8 +108,6 @@ class SrtBackend(Backend):
         if policy.net.mode == "full" and not self.net_full_domains:
             errors.append("srt cannot express unrestricted network (its schema rejects '*'); "
                           "use net = 'none', or construct SrtBackend(net_full_domains=[...])")
-        if policy.nested:
-            self._warn("policy.nested is ignored by srt (nested user namespaces stay blocked)")
         if errors:
             raise BackendError("srt backend cannot honor this policy:\n  - "
                                + "\n  - ".join(errors))

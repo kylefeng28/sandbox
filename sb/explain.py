@@ -28,9 +28,12 @@ BACKEND_CAPS: dict = {
     "srt": {
         "modes": {"ro", "rw", "deny"},
         "roots": {"permissive"},
-        "net": {"none", "full"},
+        # srt has no "allow everything" spelling (its schema rejects wildcard
+        # domains); only an explicit domain list, which sb policy cannot express.
+        "net": {"none"},
         "seccomp": False,
         "rlimits": False,
+        "nested": False,
     },
 }
 
@@ -267,8 +270,16 @@ def check_backend(policy: P.Policy, backend_name: str) -> list:
                             "(srt manages its own syscall filtering)"))
     lim = {k: v for k, v in asdict(policy.limits).items() if v is not None}
     if lim and not caps["rlimits"]:
-        issues.append(Issue("warn", "rlimits",
-                            f"[limits] {lim} are not enforced by {name}"))
+        issues.append(Issue("error", "rlimits",
+                            f"[limits] {lim} cannot be enforced by {name} "
+                            "(it would run unlimited)"))
     if policy.net.mode not in caps["net"]:
-        issues.append(Issue("error", "net", f"{name} does not support net mode {policy.net.mode!r}"))
+        issues.append(Issue("error", "net",
+                            f"{name} does not support net mode {policy.net.mode!r}"
+                            + ("; srt only takes an explicit domain list (its schema rejects wildcards)"
+                               if name == "srt" and policy.net.mode == "full" else "")))
+    if policy.nested and not caps.get("nested", True):
+        issues.append(Issue("warn", "nested",
+                            f"nested = true is ignored by {name} "
+                            "(nested user namespaces stay blocked)"))
     return issues

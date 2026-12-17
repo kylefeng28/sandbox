@@ -150,7 +150,15 @@ class CheckBackendTest(unittest.TestCase):
                          {"overlay /a", "tmp-overlay /b"})
         self.assertIn("root", self.codes(issues, "error"))
         self.assertIn("seccomp", self.codes(issues, "warn"))
-        self.assertIn("rlimits", self.codes(issues, "warn"))
+        self.assertIn("rlimits", self.codes(issues, "error"))
+
+    def test_srt_net_full_and_nested(self):
+        issues = X.check_backend(pol([("/a", "rw", "t")], root="permissive",
+                                      net=P.NetPolicy("full"), nested=True), "srt")
+        self.assertIn("net", self.codes(issues, "error"))
+        self.assertIn("nested", self.codes(issues, "warn"))
+        self.assertNotIn("nested", self.codes(issues, "error"))
+        self.assertEqual(X.BACKEND_CAPS["srt"]["net"], {"none"})
 
     def test_srt_permissive_simple_ok(self):
         issues = X.check_backend(pol([("/a", "rw", "t")], root="permissive"), "srt")

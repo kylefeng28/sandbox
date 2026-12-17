@@ -36,12 +36,14 @@ import sys
 import time
 from typing import Optional, Sequence
 
+from sb import backends
 from sb import instance as I
 from sb import policy as P
 from sb import limits as L
 from sb import seccomp as S
 from sb.backends.base import BackendError, LaunchContext, rule_id
 from sb.backends.bwrap import BwrapBackend
+from sb.backends.srt import SrtBackend
 
 
 # ------------------------------------------------------------ lower snapshot
@@ -110,30 +112,48 @@ def bwrap_version(bwrap_bin: str = "bwrap") -> Optional[str]:
 
 # ------------------------------------------------------------------- launch
 
+_SRT_CD = 'cd -- "$0" && exec "$@"'
+
+
+def _set_srt_cwd(argv: list, cmd: Sequence[str], cwd: str) -> None:
+    """Make the srt-wrapped command start in ``cwd`` (srt keeps the caller's cwd)."""
+    if _SRT_CD in argv:
+        argv[argv.index(_SRT_CD) + 1] = cwd
+    else:
+        at = len(argv) - len(cmd)
+        argv[at:at] = ["sh", "-c", _SRT_CD, cwd]
+
+
 def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bwrap",
-            seccomp_fd: Optional[int] = None, cwd: Optional[str] = None):
-    """Create overlay dirs and return ``(argv, policy, overlay_rules)``."""
+            seccomp_fd: Optional[int] = None, cwd: Optional[str] = None, backend=None):
+    """Create overlay dirs and return ``(argv, policy, overlay_rules)``.
+
+    ``backend`` is a backend instance (default: bwrap). The caller owns it and
+    must call ``cleanup()`` when it has one (srt)."""
     env = dict(os.environ if env is None else env)
     pol = inst.policy()
-    backend = pol.backend
-    if backend == "srt":
-        raise BackendError("srt backend not implemented yet")
+    be = backend or BwrapBackend(bwrap_bin)
+    is_bwrap = isinstance(be, BwrapBackend)
     orules = _overlay_rules(pol)
     overlays = {}
-    for r in orules:
-        up, wk = inst.upper_dir(r.path), inst.work_dir(r.path)
-        up.mkdir(parents=True, exist_ok=True)
-        wk.mkdir(parents=True, exist_ok=True)
-        overlays[rule_id(r.path)] = (str(up), str(wk))
     scratch = None
-    if pol.root == "allowlist":
-        inst.home_dir.mkdir(parents=True, exist_ok=True)
-        scratch = str(inst.home_dir)
+    if is_bwrap:
+        for r in orules:
+            up, wk = inst.upper_dir(r.path), inst.work_dir(r.path)
+            up.mkdir(parents=True, exist_ok=True)
+            wk.mkdir(parents=True, exist_ok=True)
+            overlays[rule_id(r.path)] = (str(up), str(wk))
+        if pol.root == "allowlist":
+            inst.home_dir.mkdir(parents=True, exist_ok=True)
+            scratch = str(inst.home_dir)
     ctx = LaunchContext(overlays=overlays, scratch_home=scratch)
-    argv = BwrapBackend(bwrap_bin).build_command(pol, list(cmd), env=env,
-                                                 instance_dirs=ctx, seccomp_fd=seccomp_fd)
-    if cwd and "--chdir" in argv:
-        argv[argv.index("--chdir") + 1] = cwd
+    argv = be.build_command(pol, list(cmd), env=env, instance_dirs=ctx, seccomp_fd=seccomp_fd)
+    if cwd:
+        if is_bwrap:
+            if "--chdir" in argv:
+                argv[argv.index("--chdir") + 1] = cwd
+        else:
+            _set_srt_cwd(argv, cmd, cwd)
     return argv, pol, orules
 
 
@@ -145,10 +165,17 @@ def _wait(proc: subprocess.Popen) -> int:
             continue  # the child got SIGINT too (same pgrp); keep waiting
 
 
-def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = None) -> int:
-    """Run ``cmd`` in instance ``name``; returns the exit code."""
+def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = None,
+                 backend: Optional[str] = None) -> int:
+    """Run ``cmd`` in instance ``name``; returns the exit code.
+
+    ``backend`` overrides the policy's ``backend`` field (bwrap|srt|auto)."""
     inst = I.load(name)
-    sfd, popen_kw = S.setup(inst.policy())
+    pol0 = inst.policy()
+    real = backends.resolve_name(backend or pol0.backend, pol0)
+    if real == "srt":
+        return _run_instance_srt(inst, cmd, env, cwd)
+    sfd, popen_kw = S.setup(pol0)
     try:
         argv, pol, orules = prepare(inst, cmd, env, seccomp_fd=sfd, cwd=cwd)
     except BaseException:
@@ -184,6 +211,24 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
     return rc
 
 
+def _run_instance_srt(inst: I.Instance, cmd: Sequence[str], env, cwd: Optional[str]) -> int:
+    be = SrtBackend()
+    try:
+        argv, pol, _ = prepare(inst, cmd, env, cwd=cwd, backend=be)
+        if shutil.which(argv[0]) is None:
+            raise BackendError(f"{argv[0]} not found in PATH")
+        inst.update_state(launch_hash=P.policy_hash(pol),
+                          last_launch=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            return backends.run_child(argv)
+        except OSError as e:
+            raise BackendError(f"cannot run {argv[0]}: {e}") from None
+    finally:
+        be.cleanup()
+
+
 def default_shell() -> list:
     sh = os.environ.get("SHELL", "")
     if sh.startswith("/") and os.path.exists(sh):
@@ -200,7 +245,7 @@ def _strip(cmd) -> list:
 
 def _run_cli(verb: str, args, cmd: list) -> int:
     try:
-        return run_instance(args.name, cmd)
+        return run_instance(args.name, cmd, backend=getattr(args, "backend", None))
     except (I.InstanceError, P.PolicyError, BackendError) as e:
         print(f"sb {verb}: {e}", file=sys.stderr)
         return 2

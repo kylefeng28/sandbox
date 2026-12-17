@@ -314,12 +314,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-t", "--template")
     sp.add_argument("--workspace", default=None)
     sp.add_argument("--net", choices=["none", "full"])
-    sp.add_argument("--backend", choices=["bwrap", "srt"])
+    sp.add_argument("--backend", choices=["bwrap", "srt", "auto"])
     sp.set_defaults(func=_run_cmd)
 
     sp = add("template", "manage templates (ls|show|new|edit)")
     sp.add_argument("action", nargs="?", choices=["ls", "show", "new", "edit"], default="ls")
     sp.add_argument("name", nargs="?")
+    sp.add_argument("--resolved", action="store_true", help="show: print the flattened policy")
+    sp.add_argument("--extends", help="new: comma-separated base templates (default: base)")
+    sp.add_argument("--from", dest="from_", metavar="NAME", help="new: copy this template")
+    sp.set_defaults(func=lambda a: __import__("sb.template_cmd", fromlist=["run"]).run(a))
 
     sp = add("create", "create a sandbox instance")
     sp.add_argument("name")
@@ -331,11 +335,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("launch", "launch a shell (or REPL) in a sandbox")
     sp.add_argument("name")
     sp.add_argument("--repl", action="store_true")
+    sp.add_argument("--backend", choices=["bwrap", "srt", "auto"], help="override the instance backend")
     sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
     sp.set_defaults(func=_launch_cmd)
 
     sp = add("exec", "run a command in a sandbox")
     sp.add_argument("name")
+    sp.add_argument("--backend", choices=["bwrap", "srt", "auto"], help="override the instance backend")
     sp.add_argument("cmd", nargs=argparse.REMAINDER, help="command to run (after --)")
     sp.set_defaults(func=_exec_cmd)
 
@@ -422,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help()
-        return 0
+        return 2
     return args.func(args)
 
 
