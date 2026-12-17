@@ -46,6 +46,16 @@ def _status_cmd(args: argparse.Namespace) -> int:
     return instance.cmd_status(args)
 
 
+def _fork_cmd(args: argparse.Namespace) -> int:
+    from sb import forkrebase
+    return forkrebase.cmd_fork(args)
+
+
+def _rebase_cmd(args: argparse.Namespace) -> int:
+    from sb import forkrebase
+    return forkrebase.cmd_rebase(args)
+
+
 def _launch_cmd(args: argparse.Namespace) -> int:
     from sb import launch
     return launch.cmd_launch(args)
@@ -291,9 +301,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("fork", "fork a sandbox instance")
     sp.add_argument("name")
     sp.add_argument("new")
+    sp.set_defaults(func=_fork_cmd)
 
     sp = add("rebase", "rebase a sandbox onto current lower layers")
     sp.add_argument("name")
+    sp.set_defaults(func=_rebase_cmd)
 
     sp = add("rm", "remove a sandbox instance")
     sp.add_argument("name")
