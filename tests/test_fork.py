@@ -165,6 +165,123 @@ class RebaseTest(Base):
         self.assertIn("+ /opt/n rw", buf.getvalue())
 
 
+class ForkGitPinTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.genv = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null",
+                         GIT_CONFIG_SYSTEM="/dev/null",
+                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e",
+                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@e")
+        for k, v in self.genv.items():
+            if os.environ.get(k) != v:
+                old = os.environ.get(k)
+                os.environ[k] = v
+                self.addCleanup(lambda k=k, old=old: os.environ.pop(k, None) if old is None
+                                else os.environ.__setitem__(k, old))
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "c1")
+        self.c1 = self.rev("HEAD")
+
+    def git(self, *a):
+        return subprocess.run(["git", "-C", str(self.ws), *a], env=self.genv, check=True,
+                              capture_output=True, text=True).stdout
+
+    def rev(self, ref):
+        return self.git("rev-parse", "--verify", ref).strip()
+
+    def pins(self):
+        out = self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/sb/")
+        return dict(l.split(" ") for l in out.splitlines())
+
+    def advance(self):
+        (self.ws / "more.txt").write_text("m")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "c2")
+
+    def test_pin_at_parent_base_survives_gc_and_rm(self):
+        a = self.make()
+        self.advance()
+        self.assertNotEqual(self.rev("HEAD"), self.c1)
+        b = forkrebase.fork("a", "b")
+        self.assertEqual(self.pins(), {"refs/sb/a/base": self.c1, "refs/sb/b/base": self.c1})
+        st = b.state()
+        self.assertEqual(st["git_base_commit"], self.c1)
+        self.assertEqual(st["git_head_ref"], "refs/heads/main")
+        self.assertEqual(st["git_repo"], str(self.ws))
+        # drop the parent pin and rewrite history: only the fork's pin protects c1
+        self.git("update-ref", "-d", "refs/sb/a/base")
+        self.git("reset", "-q", "--soft", "HEAD~1")
+        self.git("commit", "-q", "--amend", "-m", "rewritten")
+        self.git("reflog", "expire", "--expire=now", "--all")
+        self.git("gc", "-q", "--prune=now")
+        self.git("cat-file", "-e", self.c1)
+        self.assertEqual(self.pins(), {"refs/sb/b/base": self.c1})
+
+    def test_rm_fork_removes_only_own_pin(self):
+        self.make()
+        forkrebase.fork("a", "b")
+        instance.remove("b")
+        self.assertEqual(self.pins(), {"refs/sb/a/base": self.c1})
+
+    def test_missing_parent_pin_still_pins_existing_commit(self):
+        self.make()
+        self.git("update-ref", "-d", "refs/sb/a/base")
+        forkrebase.fork("a", "b")
+        self.assertEqual(self.pins(), {"refs/sb/b/base": self.c1})
+
+    def test_missing_object_warns_and_continues(self):
+        a = self.make()
+        a.update_state(git_base_commit="1" * 40)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            b = forkrebase.fork("a", "b")
+        self.assertIn("could not pin", err.getvalue())
+        self.assertEqual(self.pins(), {"refs/sb/a/base": self.c1})
+        self.assertEqual(b.state()["git_base_commit"], "1" * 40)
+
+    def test_failure_rolls_back_pin(self):
+        self.make()
+        orig = forkrebase._cp_tree
+
+        def boom(*a):
+            raise instance.InstanceError("boom")
+        forkrebase._cp_tree = boom
+        self.addCleanup(setattr, forkrebase, "_cp_tree", orig)
+        self.upper(instance.load("a"))
+        with self.assertRaises(instance.InstanceError):
+            forkrebase.fork("a", "b")
+        self.assertEqual(self.pins(), {"refs/sb/a/base": self.c1})
+        self.assertFalse((instance.instances_root() / "b").exists())
+
+    def test_rebase_leaves_pins_alone(self):
+        self.make()
+        forkrebase.fork("a", "b")
+        before = self.pins()
+        forkrebase.rebase("a")
+        forkrebase.rebase("b")
+        self.assertEqual(self.pins(), before)
+
+    def test_non_git_fork_unchanged(self):
+        import shutil as _sh
+        _sh.rmtree(self.ws / ".git")
+        self.make()
+        b = forkrebase.fork("a", "b")
+        self.assertNotIn("git_repo", b.state())
+
+    def test_fork_preserves_whiteout(self):
+        a = self.make()
+        w = self.upper(a) / "orig.txt"
+        try:
+            os.mknod(w, 0o600 | __import__("stat").S_IFCHR, os.makedev(0, 0))
+        except (PermissionError, OSError) as e:
+            self.skipTest(f"cannot mknod char 0/0 here: {e}")
+        b = forkrebase.fork("a", "b")
+        st = os.lstat(b.upper_dir(str(self.ws)) / "orig.txt")
+        self.assertTrue(__import__("stat").S_ISCHR(st.st_mode))
+        self.assertEqual((os.major(st.st_rdev), os.minor(st.st_rdev)), (0, 0))
+
+
 @unittest.skipUnless(_bwrap_ok(), "bwrap unavailable")
 class ForkIntegration(Base):
     def run_in(self, name, script):

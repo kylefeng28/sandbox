@@ -362,9 +362,10 @@ class CommitResult:
     refused_flagged: list = None    # list[Change] flagged, not confirmed
     errors: list = None             # list[tuple[Change, str]]
     dry_run: bool = False
+    skipped: list = None            # list[tuple[Change, str]] never applied (git internals/ignored)
 
     def __post_init__(self):
-        for f in ("applied", "conflicts", "refused_flagged", "errors"):
+        for f in ("applied", "conflicts", "refused_flagged", "errors", "skipped"):
             if getattr(self, f) is None:
                 setattr(self, f, [])
 
@@ -518,7 +519,8 @@ def commit(upper_dir: str, lower_dir: str, paths: Optional[Iterable[str]] = None
            lower_snapshot: Optional[dict] = None,
            confirm_flagged: Union[Callable[[list], bool], bool, None] = None,
            force: bool = False, dry_run: bool = False,
-           deleted: Optional[Iterable[str]] = None) -> CommitResult:
+           deleted: Optional[Iterable[str]] = None,
+           skip: Optional[Callable[[list], dict]] = None) -> CommitResult:
     """Apply upper-dir changes to ``lower_dir`` and drop them from the upper.
 
     ``paths``: lower-relative (or absolute inside ``lower_dir``) selection;
@@ -532,6 +534,10 @@ def commit(upper_dir: str, lower_dir: str, paths: Optional[Iterable[str]] = None
     res = CommitResult(dry_run=dry_run)
     changes = [c for c in walk_upper(upper_dir, lower_dir, deleted)
                if _selected(c.rel_path, sel)]
+    if skip is not None:
+        smap = skip(changes) or {}
+        res.skipped = [(c, smap[c.rel_path]) for c in changes if c.rel_path in smap]
+        changes = [c for c in changes if c.rel_path not in smap]
 
     flagged = [c for c in changes if c.flagged_reason]
     allow_flagged = False

@@ -49,7 +49,12 @@ def fork(name: str, new: str) -> I.Instance:
         dst.mkdir()
     except FileExistsError:
         raise I.InstanceError(f"instance {new!r} already exists") from None
+    pinned_repo = None
     try:
+        st0 = src.state()
+        repo, base = st0.get("git_repo"), st0.get("git_base_commit")
+        if repo and base:
+            pinned_repo = _pin_fork(repo, new, base)
         for f in ("instance.toml", "overrides.toml"):
             if (src.path / f).exists():
                 shutil.copy2(src.path / f, dst / f)
@@ -67,8 +72,30 @@ def fork(name: str, new: str) -> I.Instance:
         inst.policy()  # verify
         return inst
     except BaseException:
+        if pinned_repo:
+            I._git_detach(new, {"git_repo": pinned_repo}, quiet=True)
         I._remove_verified(dst)
         raise
+
+
+def _pin_fork(repo: str, new: str, base: str):
+    """Pin ``refs/sb/<new>/base`` at the parent's recorded base commit.
+
+    Returns ``repo`` if a pin was created (so the caller can roll it back),
+    else None (warning printed). Works even if the parent's own pin is gone,
+    as long as the commit object still exists."""
+    from sb import gitpin
+    if not os.path.isdir(repo):
+        I._warn(f"real repo {repo} is gone; base not pinned for {new}")
+        return None
+    try:
+        gitpin.pin_base(repo, new, base)
+    except gitpin.GitPinError as e:
+        if "already exists" in str(e):
+            raise I.InstanceError(f"git: {e}") from None
+        I._warn(f"could not pin base {base[:12]} for {new}: {e}")
+        return None
+    return repo
 
 
 # ------------------------------------------------------------------ rebase

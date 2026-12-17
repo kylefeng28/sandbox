@@ -282,24 +282,70 @@ def create(name: str, template: str, workspace: Optional[str] = None,
         path.mkdir()
     except FileExistsError:
         raise InstanceError(f"instance {name!r} already exists") from None
+    git_state: dict = {}
     try:
         for d in SUBDIRS:
             (path / d).mkdir()
         inst = Instance(name, path)
         _atomic_write(inst.snapshot_file, tomlw.dumps(policy_to_dict(pol)))
         _atomic_write(inst.overrides_file, "")
+        git_state = _git_attach(name, pol.workspace.path if pol.workspace else None)
         inst.write_state({
             "name": name, "template": template,
             "workspace": pol.workspace.path if pol.workspace else None,
             "backend": pol.backend,
             "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "launch_hash": None, "last_launch": None,
+            **git_state,
         })
         inst.base_policy()  # verify the snapshot round-trips
         return inst
     except BaseException:
+        _git_detach(name, git_state)  # roll back the pin
         _remove_verified(path)
         raise
+
+
+def _warn(msg: str) -> None:
+    import sys
+    print(f"sb: warning: {msg}", file=sys.stderr)
+
+
+def _git_attach(name: str, workspace: Optional[str]) -> dict:
+    """If ``workspace`` is a git repo, pin its base and return the state keys
+    ``git_repo``, ``git_head_ref``, ``git_base_commit`` (else ``{}``)."""
+    from sb import gitpin
+    repo = gitpin.repo_root(workspace)
+    if repo is None:
+        return {}
+    ref, commit = gitpin.current_head(repo)
+    st = {"git_repo": str(repo), "git_head_ref": ref, "git_base_commit": commit}
+    if commit is None:
+        _warn(f"cannot read HEAD of {repo} (unborn branch or git missing); base not pinned")
+        return st
+    try:
+        gitpin.pin_base(repo, name, commit)
+    except gitpin.GitPinError as e:
+        if "already exists" in str(e):
+            raise InstanceError(f"git: {e}") from None
+        _warn(f"could not pin base: {e}")
+    return st
+
+
+def _git_detach(name: str, git_state: dict, quiet: bool = False) -> None:
+    """Best-effort removal of the base pin recorded in ``git_state``."""
+    from sb import gitpin
+    repo = git_state.get("git_repo")
+    if not repo:
+        return
+    if not os.path.isdir(repo):
+        if not quiet:
+            _warn(f"real repo {repo} is gone; base pin not removed")
+        return
+    try:
+        gitpin.unpin(repo, name)
+    except gitpin.GitPinError as e:
+        _warn(f"could not remove base pin in {repo}: {e}")
 
 
 def _remove_verified(path: Path) -> None:
@@ -317,6 +363,11 @@ def remove(name: str) -> None:
     path = instances_root() / name
     if not (path.exists() or path.is_symlink()):
         raise InstanceError(f"no such instance: {name}")
+    try:
+        git_state = Instance(name, path).state()
+    except InstanceError:
+        git_state = {}
+    _git_detach(name, git_state)
     _remove_verified(path)
 
 
@@ -403,4 +454,24 @@ def cmd_status(args) -> int:
     print(f"last launch: {st.get('last_launch') or 'never'}")
     print(f"policy hash: {inst.policy_hash()[:12]}")
     print(f"stale:       {'yes (policy changed since last launch)' if s['stale'] else 'no'}")
+    for line in _git_status_lines(inst.name, st):
+        print(line)
     return 0
+
+
+def _git_status_lines(name: str, st: dict) -> list:
+    repo = st.get("git_repo")
+    if not repo:
+        return []
+    from sb import gitpin
+    ref, base = st.get("git_head_ref"), st.get("git_base_commit")
+    lines = [f"git repo:    {repo}",
+             f"git branch:  {ref or '(detached HEAD)'}  base {base[:12] if base else '(none)'}"]
+    pinned = os.path.isdir(repo) and gitpin.pin_exists(repo, name)
+    lines.append(f"git pin:     {'refs/sb/%s/base present' % name if pinned else 'MISSING (base not protected from gc)'}")
+    d = gitpin.drift(ref, base, repo)
+    if d:
+        lines.append(f"git drift:   {d}")
+    if pinned:
+        lines.append(f"git caveat:  {gitpin.GC_CAVEAT}")
+    return lines

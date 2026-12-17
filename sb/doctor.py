@@ -41,6 +41,24 @@ class Probes:
     system: Callable[[], str] = platform.system
     release: Callable[[], str] = platform.release
     path: Callable[[], str] = lambda: os.environ.get("PATH", "")
+    git_pins: Callable[[], dict] = lambda: _live_git_pins()
+
+
+def _live_git_pins() -> dict:
+    """``{repo: [instance names]}`` for instances with a live base pin."""
+    out: dict = {}
+    try:
+        from sb import gitpin, instance as I
+        for inst in I.list_instances():
+            try:
+                repo = inst.state().get("git_repo")
+            except I.InstanceError:
+                continue
+            if repo and os.path.isdir(repo) and inst.name in gitpin.list_pins(repo):
+                out.setdefault(repo, []).append(inst.name)
+    except Exception:  # doctor must never crash on this advisory check
+        return {}
+    return out
 
 
 @dataclass
@@ -126,6 +144,12 @@ def run_checks(pr: Optional[Probes] = None) -> list:
         add("path-symlinks", WARN, f"{len(bad)} unresolved, e.g. {bad[0][0]} -> {bad[0][1]}")
     else:
         add("path-symlinks", OK, "all PATH symlinks resolve")
+
+    pins = pr.git_pins()
+    if pins:
+        names = "; ".join(f"{r} ({', '.join(sorted(n))})" for r, n in sorted(pins.items()))
+        add("git-pins", WARN, f"live base pins: {names}. Do not git gc / switch "
+                              "branches while sandboxes are attached")
     return out
 
 

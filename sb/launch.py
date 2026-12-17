@@ -148,6 +148,9 @@ def prepare(inst: I.Instance, cmd: Sequence[str], env=None, bwrap_bin: str = "bw
             inst.home_dir.mkdir(parents=True, exist_ok=True)
             scratch = str(inst.home_dir)
     ctx = LaunchContext(overlays=overlays, scratch_home=scratch)
+    if inst.state().get("git_repo"):  # M5.3: no auto-gc through the overlay
+        from sb import gitpin
+        ctx.env.update(gitpin.sandbox_git_env())
     argv = be.build_command(pol, list(cmd), env=env, instance_dirs=ctx, seccomp_fd=seccomp_fd)
     if cwd:
         if is_bwrap:
@@ -166,6 +169,23 @@ def _wait(proc: subprocess.Popen) -> int:
             continue  # the child got SIGINT too (same pgrp); keep waiting
 
 
+_drift_seen: dict = {}  # instance name -> last warning printed in this process
+
+
+def _warn_drift(inst: I.Instance) -> None:
+    """M5.3: warn on stderr if the real git repo moved; once per distinct text
+    per process (so the REPL does not repeat it on every command)."""
+    st = inst.state()
+    repo = st.get("git_repo")
+    if not repo:
+        return
+    from sb import gitpin
+    msg = gitpin.drift(st.get("git_head_ref"), st.get("git_base_commit"), repo)
+    if msg and _drift_seen.get(inst.name) != msg:
+        _drift_seen[inst.name] = msg
+        print(f"sb: warning: {msg}", file=sys.stderr)
+
+
 def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = None,
                  backend: Optional[str] = None) -> int:
     """Run ``cmd`` in instance ``name``; returns the exit code.
@@ -173,6 +193,7 @@ def run_instance(name: str, cmd: Sequence[str], env=None, cwd: Optional[str] = N
     ``backend`` overrides the policy's ``backend`` field (bwrap|srt|auto)."""
     inst = I.load(name)
     pol0 = inst.policy()
+    _warn_drift(inst)
     real = backends.resolve_name(backend or pol0.backend, pol0)
     if real == "srt":
         return _run_instance_srt(inst, cmd, env, cwd)

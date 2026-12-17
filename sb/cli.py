@@ -149,11 +149,33 @@ def _load_for_overlay(name):
     return inst, rules
 
 
+def _git_summary(cl, upper, internals, ignored) -> str:
+    """Compact diff section for git internals and ignored paths (never per-file diffs)."""
+    from sb import gitws
+    out = []
+    if cl.unsupported:
+        out.append(f"git: {gitws.UNSUPPORTED_MSG}\n")
+    if internals:
+        never = [c.rel_path for c in internals if c.flagged_reason]
+        out.append(f"git internals: {len(internals)} path(s), never applied by `sb commit`\n")
+        for r in never:
+            out.append(f"  never applied: {r}\n")
+        g = gitws.upper_git_dir(upper)
+        note = gitws.unfetched_summary(g) if g else None
+        if note:
+            out.append(f"git: {note}; use sb git-fetch\n")
+    if ignored:
+        out.append(f"ignored: {len(ignored)} path(s) not applied by default "
+                   f"(--include-ignored to opt in)\n")
+    return "".join(out)
+
+
 def _diff_cmd(args: argparse.Namespace) -> int:
     from sb import overlay
     inst, rules = _load_for_overlay(args.name)
     if inst is None:
         return 2
+    from sb import gitws
     total = 0
     for rule, lower, upper, _work in rules:
         changes = overlay.walk_upper(upper, lower) if os.path.isdir(upper) else []
@@ -161,14 +183,18 @@ def _diff_cmd(args: argparse.Namespace) -> int:
         if changes:
             if len(rules) > 1:
                 print(f"== {rule}")
-            sys.stdout.write(overlay.format_diff(changes, stat=args.stat))
+            cl = gitws.Classifier(lower, upper)
+            normal, internals, ignored = cl.partition(changes)
+            sys.stdout.write(overlay.format_diff(normal, stat=args.stat))
+            if cl.active:
+                sys.stdout.write(_git_summary(cl, upper, internals, ignored))
     if not total:
         print("no changes")
     return 0
 
 
 def _commit_cmd(args: argparse.Namespace) -> int:
-    from sb import overlay
+    from sb import overlay, gitws
     inst, rules = _load_for_overlay(args.name)
     if inst is None:
         return 2
@@ -202,14 +228,33 @@ def _commit_cmd(args: argparse.Namespace) -> int:
         if rule not in routed or not os.path.isdir(upper):
             continue
         snap = None if snaps is None else snaps.get(rule, {})
+        cl = gitws.Classifier(lower, upper, getattr(args, "include_ignored", False))
         try:
             res = overlay.commit(upper, lower, routed[rule], lower_snapshot=snap,
-                                 confirm_flagged=confirm, force=args.force)
+                                 confirm_flagged=confirm, force=args.force,
+                                 skip=cl.skip_map if cl.active else None)
         except ValueError as e:
             print(f"sb: {e}", file=sys.stderr)
             return 2
+        if cl.unsupported:
+            print(f"sb: {gitws.UNSUPPORTED_MSG}", file=sys.stderr)
         for c in res.applied:
             print(f"committed {c.kind:<15} {c.rel_path}")
+        gi = [c for c, why in res.skipped if why == "git internals"]
+        ig = [c for c, why in res.skipped if why == "git-ignored"]
+        for c in gi:
+            if c.flagged_reason:    # hooks/config: always name them
+                print(f"skipped (git internals)  {c.rel_path}  [never applied]")
+        if gi:
+            print(f"skipped (git internals): {len(gi)} path(s)")
+        if ig:
+            print(f"skipped (git-ignored): {len(ig)} path(s); --include-ignored to apply")
+        g = gitws.upper_git_dir(upper) if cl.active else None
+        if g is not None:
+            n = gitws.reflog_entries(g) or (1 if gitws.unfetched_summary(g) else 0)
+            if n:
+                print(f"sb: {n} unfetched git changes; use sb git-fetch to import commits "
+                      f"(do not also sb commit the same work)", file=sys.stderr)
         for c, why in res.conflicts:
             print(f"conflict  {c.rel_path}: {why} (use --force to overwrite)", file=sys.stderr)
         for c in res.refused_flagged:
@@ -406,12 +451,22 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also commit flagged persistent-escape files (.git/hooks, .envrc, ...); "
                          "review them with `sb diff` first")
     sp.add_argument("--force", action="store_true", help="overwrite lower files changed since launch")
+    sp.add_argument("--include-ignored", dest="include_ignored", action="store_true",
+                    help="git workspaces: also apply git-ignored paths (build output, node_modules)")
     sp.set_defaults(func=_commit_cmd)
 
     sp = add("reset", "discard overlay changes")
     sp.add_argument("name")
     sp.add_argument("paths", nargs="*")
     sp.set_defaults(func=_reset_cmd)
+
+    sp = add("git-fetch", "import a sandbox's git commits as refs/sb/NAME/* in the real repo")
+    sp.add_argument("name")
+    sp.add_argument("--wip", action="store_true",
+                    help="also record uncommitted and untracked work as refs/sb/NAME/wip")
+    sp.add_argument("--dry-run", dest="dry_run", action="store_true",
+                    help="create and verify the bundle, list refs, write nothing")
+    sp.set_defaults(func=lambda a: __import__("sb.gitfetch", fromlist=["cmd_git_fetch"]).cmd_git_fetch(a))
 
     sp = add("fork", "fork a sandbox instance")
     sp.add_argument("name")

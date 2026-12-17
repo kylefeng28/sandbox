@@ -14,7 +14,8 @@ def probes(**kw):
         return 0, ""
     base = dict(which=lambda n: f"/usr/bin/{n}", run=run,
                 read=lambda p: "0", system=lambda: "Linux",
-                release=lambda: "6.8.0-generic", path=lambda: "")
+                release=lambda: "6.8.0-generic", path=lambda: "",
+                git_pins=lambda: {})
     base.update(kw)
     return Probes(**base)
 
