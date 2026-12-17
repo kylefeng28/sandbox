@@ -13,7 +13,7 @@ dependencies = []
 sb = "sb.cli:main"
 
 [tool.setuptools]
-packages = ["sb"]
+packages = ["sb", "sb.backends"]
 
 [tool.setuptools.package-data]
 sb = ["templates/*.toml"]
