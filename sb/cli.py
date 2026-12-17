@@ -301,6 +301,9 @@ def _policy_cmd(args: argparse.Namespace) -> int:
 
     if bool(args.name) == bool(args.template):
         return err("give exactly one of NAME or -t TEMPLATE")
+    if getattr(args, "show", None):
+        from sb import preview
+        return preview.show(args)
     ov_file = None
     try:
         if args.name:
@@ -382,6 +385,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="workspace directory; SRC:DST bind-mounts host SRC at DST in the sandbox")
     sp.add_argument("--net", choices=["none", "full"])
     sp.add_argument("--backend", choices=["bwrap", "srt", "auto"])
+    sp.add_argument("--dry-run", action="store_true", dest="dry_run",
+                    help="print the command that would run (secrets hidden) without running it")
     sp.set_defaults(func=_run_cmd)
 
     sp = add("template", "manage templates (ls|show|new|edit)")
@@ -465,6 +470,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--backend", choices=["bwrap", "srt"])
     sp.add_argument("--check", action="store_true")
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--show", choices=["bwrap", "srt"],
+                    help="print the bwrap command / srt settings this policy compiles to (command: bash)")
+    sp.add_argument("--show-runtime", action="store_true", dest="show_runtime",
+                    help="with --show bwrap: include seccomp/limits layers")
+    sp.add_argument("--workspace", default=None, metavar="SRC[:DST]",
+                    help="with --show -t: workspace directory (default: cwd)")
     sp.set_defaults(func=_policy_cmd)
 
     sp = add("diff", "show overlay changes")

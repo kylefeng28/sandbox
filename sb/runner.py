@@ -76,6 +76,9 @@ def run(args) -> int:
                                               home=env.get("HOME")),
                                getattr(args, "net", None))
         name = backends.resolve_name(getattr(args, "backend", None) or pol.backend, pol)
+        if getattr(args, "dry_run", False):
+            from sb import preview
+            return preview.dry_run(pol, name, cmd)
         if name == "srt":
             return _run_srt(pol, cmd, env)
         use_pty = ptybridge.have_tty()  # M1.7: own pty + ctty helper

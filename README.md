@@ -47,6 +47,14 @@ sb deny agent ~/data/reference                # and hide it again
 sb launch agent --repl                        # shell-like REPL: :allow, :deny, :net, :diff, :commit ...
 ```
 
+**See what a policy compiles to**
+```sh
+sb policy -t untrusted --show bwrap     # the bwrap command (env values hidden)
+sb policy agent --show srt              # srt settings JSON; errors if srt can't honor the policy
+sb run -t untrusted --dry-run -- make   # exact command `sb run` would exec, without running it
+```
+Output is specific to this host (`@PATH`, symlinks, existing paths); add `--show-runtime` for seccomp/limits layers.
+
 **Git repositories**
 ```sh
 sb git-fetch agent            # import the sandbox's commits as refs/sb/agent/heads/*
@@ -119,14 +127,14 @@ positional arguments:
 Per-command help: `sb COMMAND --help`. Key ones:
 
 ```
-sb run [-t TEMPLATE] [--workspace SRC[:DST]] [--net {none,full}] [--backend {bwrap,srt,auto}] -- CMD...
+sb run [-t TEMPLATE] [--workspace SRC[:DST]] [--net {none,full}] [--backend {bwrap,srt,auto}] [--dry-run] -- CMD...
 sb create NAME -t TEMPLATE [--workspace SRC[:DST]] [--backend {bwrap,srt}]
 sb launch NAME [--repl] [--backend {bwrap,srt,auto}] [-- CMD...]
 sb exec NAME [--backend {bwrap,srt,auto}] -- CMD...
 sb allow NAME (PATH | SRC:DST) [--ro | --rw | --overlay]
 sb commit NAME [PATHS...] [--allow-flagged] [--force] [--include-ignored]
 sb git-fetch NAME [--wip] [--dry-run]
-sb policy [NAME | -t TEMPLATE] [--explain PATH] [--backend {bwrap,srt} --check] [--json]
+sb policy [NAME | -t TEMPLATE] [--explain PATH] [--backend {bwrap,srt} --check] [--json] [--show {bwrap,srt} [--show-runtime] [--workspace SRC[:DST]]]
 sb unset NAME PATH [--recursive]
 sb template [ls|show|new|edit] [NAME] [--resolved] [--extends A,B] [--from NAME]
 ```
