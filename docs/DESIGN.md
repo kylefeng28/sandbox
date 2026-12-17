@@ -161,7 +161,7 @@ bwrap's mount namespace is fixed at launch, so "dynamic" is layered. They're lis
 
 ## 8. Harness integration
 
-- **Whole harness inside the sandbox.** Simplest. If the harness has its own srt sandbox, nested bwrap needs the seccomp filter to allow `CLONE_NEWUSER`. A template flag `nested = true` does that.
+- **Whole harness inside the sandbox.** Simplest. If the harness has its own srt sandbox, nested bwrap needs the seccomp filter to allow `CLONE_NEWUSER`, `mount`, `umount2` and `pivot_root`. A template flag `nested = true` does that.
 - **Harness outside, tools inside (better security).** The API key never enters the sandbox. Two routes:
   - a `PreToolUse` hook rewriting Bash calls to `sb exec NAME -- bash -c ...`
   - `sb serve`, an exec endpoint on a unix socket (an MCP server is a follow-up)

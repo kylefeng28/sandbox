@@ -62,15 +62,17 @@ SYSCALLS = {
                     delete_module=106, open_by_handle_at=265,
                     clone=220, unshare=97),
 }
-# Denied with EPERM unconditionally.
+# Denied with EPERM unless explicitly exempted below.
 BLOCKLIST = (
     "ptrace", "process_vm_readv", "process_vm_writev",
     "io_uring_setup", "io_uring_enter", "io_uring_register",
     "keyctl", "add_key", "request_key", "userfaultfd",
     "kexec_load", "kexec_file_load", "bpf", "perf_event_open",
-    "mount", "umount2", "pivot_root", "reboot", "swapon", "swapoff",
+    "reboot", "swapon", "swapoff",
     "init_module", "finit_module", "delete_module", "open_by_handle_at",
 )
+# Inner bwrap needs these to construct and switch to its own root.
+MOUNT_SYSCALLS = ("mount", "umount2", "pivot_root")
 # Denied with EPERM only when args[0] has CLONE_NEWUSER (skipped when nested).
 USERNS_CHECKED = ("clone", "unshare")
 
@@ -107,6 +109,8 @@ def build_filter(arch: str, nested: bool = False, allow_ptrace: bool = False) ->
             continue
         ins(BPF_JEQ_K, nr[name], "eperm", None)
     if not nested:
+        for name in MOUNT_SYSCALLS:
+            ins(BPF_JEQ_K, nr[name], "eperm", None)
         ins(BPF_JEQ_K, nr["clone3"], "enosys", None)
         for i, name in enumerate(USERNS_CHECKED):
             nxt = f"next{i}"

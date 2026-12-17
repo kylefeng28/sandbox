@@ -3,6 +3,7 @@ description = "Reviewable workspace, selected Git files and disposable build cac
 # bwrap supplies system tools. Avoid base's @PATH and git's entire config directory.
 extends = ["deny-secrets"]
 backend = "bwrap"
+nested = true
 root = "allowlist"
 net = { mode = "full" }
 

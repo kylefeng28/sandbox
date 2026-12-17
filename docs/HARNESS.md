@@ -42,17 +42,13 @@ Agent settings persist in named instances. Directory changes can appear in `sb d
 
 **Every sandbox command can read the mounted agent credentials.** The combined profile exposes all three agents’ credentials. Masks cover known paths only. Local databases, plugin data and `~/.claude.json` may still contain conversation history, project details or secrets. Use `base-coding-agent` to omit agent directories. To keep credentials away from agent commands, use the outside harness approach below.
 
-**Nested sandboxes.** If the harness has its own sandbox (Claude Code's srt/bwrap), it will try to create user namespaces inside ours. The default seccomp filter blocks `CLONE_NEWUSER`, so the inner sandbox fails to start. Opt in with:
-
-```toml
-# ~/.config/sb/templates/claude-nested.toml
-extends = ["claude"]
-nested = true            # allow CLONE_NEWUSER in the seccomp filter
-[net]
-mode = "full"
-```
-
-`sb policy NAME --explain` warns when a backend ignores `nested`. The trade-off: `nested = true` re-opens the user-namespace kernel attack surface to untrusted code, so prefer disabling the harness's own sandbox, because ours is already the outer boundary.
+**Nested sandboxes.** The built-in coding agent templates inherit `nested = true` from
+`base-coding-agent` so tools such as Claude and Codex can launch their own sandboxes (srt, bwrap, etc) inside sb.
+This is done by allowing `CLONE_NEWUSER` in the seccomp filter, which lets the inner sandbox request user namespaces and call
+`mount`, `umount2` and `pivot_root`, subject to kernel permission checks.
+This exposes more kernel functionality to sandboxed code. If the harness
+doesn't need an inner sandbox, set `nested = false` at the top of your template
+to restore the default restrictions.
 
 ## (b) Harness outside, tools inside
 

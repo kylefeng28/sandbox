@@ -46,7 +46,7 @@ timeout = "2h"
 | `extends` | List of base templates, applied in order. Later ones and the file itself override earlier ones. |
 | `backend` | `auto` (default; picks `bwrap` on Linux), `bwrap`, or `srt`. |
 | `root` | `allowlist`: build `/` from scratch (`/usr`, `/bin`, minimal `/etc`, scratch `$HOME`). Use for untrusted code. `permissive`: `--ro-bind / /` and mask secrets. Use for trusted harnesses. |
-| `nested` | `true` lets the sandbox create user namespaces (for harnesses that sandbox themselves). Off by default. |
+| `nested` | `true` allows user namespace creation and the mount operations needed by nested Bubblewrap. Off by default, enabled in `base-coding-agent`. |
 | `[workspace]` | The working directory: `path` and `mode`. |
 | `[[path]]` | Extra rules: `path` and `mode`. Repeatable. |
 | `[net]` | `mode = "none"` or `"full"`. `"proxy"` is reserved and rejected. |

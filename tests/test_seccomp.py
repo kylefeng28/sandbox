@@ -43,7 +43,7 @@ class BpfStructure(unittest.TestCase):
     def test_every_blocked_syscall_present(self):
         for arch, table in S.SYSCALLS.items():
             ks = {k for (c, _, _, k) in decode(S.build_filter(arch)) if c == S.BPF_JEQ_K}
-            for name in S.BLOCKLIST:
+            for name in S.BLOCKLIST + S.MOUNT_SYSCALLS:
                 self.assertIn(table[name], ks, f"{arch}:{name}")
 
     def test_nested_drops_userns_rules(self):
@@ -52,8 +52,10 @@ class BpfStructure(unittest.TestCase):
             nested = decode(S.build_filter(arch, True))
             self.assertLess(len(nested), len(strict))
             nks = {k for (c, _, _, k) in nested if c == S.BPF_JEQ_K}
-            for name in ("clone", "clone3", "unshare"):
+            for name in ("clone", "clone3", "unshare", "mount", "umount2", "pivot_root"):
                 self.assertNotIn(table[name], nks)
+            for name in S.BLOCKLIST:
+                self.assertIn(table[name], nks)
             self.assertTrue(any(c == S.BPF_JSET_K and k == S.CLONE_NEWUSER
                                 for c, _, _, k in strict))
 
@@ -174,6 +176,15 @@ class SeccompIntegration(unittest.TestCase):
         self.assertEqual(self.probe("userns", nested=True),
                          self.probe("userns", no_seccomp=True))
         self.assertEqual(self.probe("ptrace", nested=True), (-1, errno.EPERM))
+
+    def test_nested_bwrap(self):
+        cmd = ["bwrap", "--ro-bind", "/", "/", "--", "true"]
+        self.assertNotEqual(self.sb(cmd).returncode, 0)
+        baseline = self.sb(cmd, no_seccomp=True)
+        if baseline.returncode:
+            self.skipTest(f"host cannot run nested bwrap: {baseline.stderr}")
+        result = self.sb(cmd, nested=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_python_runs(self):
         r = self.sb([sys.executable, "-c", "import subprocess,threading;"
