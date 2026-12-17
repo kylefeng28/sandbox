@@ -262,3 +262,49 @@ tests/
 - Golden tests for argv compilation.
 - Integration tests (skipped automatically when `bwrap` or userns is unavailable) that assert real behavior: write blocked, deny hides, overlay captures writes, net none blocks.
 - Overlay diff tests against real upper dirs from a bwrap run.
+
+## 13. Git workspaces (overlay mode)
+
+When the workspace is a git repository, overlay mode needs git-specific handling, because a file-level overlay knows nothing about commits, refs or the index. This section describes the semantics `sb` implements (milestone M5). A materialized-checkout design is deliberately **not** implemented; see "Backlog" below.
+
+### How each kind of file is handled
+
+The sandbox sees the live real working tree as the overlay's lower dir. Writes go to the instance's upper dir, never to the real dir.
+
+| Kind of file in the real repo | In the sandbox | Coming back to the host |
+|---|---|---|
+| Tracked, unchanged | Visible from the real tree (lower). Edits are copied up into the upper dir. | `sb commit` applies the file-level change as an uncommitted modification. |
+| Tracked, modified (uncommitted) | Visible as it is **right now** in the real tree. It is not a frozen snapshot, so later host edits also show through until the file is copied up. | Same as above. The conflict check reports files changed on the host since the instance first diverged from them. |
+| Untracked, not ignored | Visible, same as tracked. | `sb commit` applies new files. `sb git-fetch --wip` also carries them as a commit. |
+| Ignored (build output, `node_modules`, logs, `.env`) | Visible (copy-on-write). `deny-secrets` globs still hide secrets. Writes stay in the upper dir. | **Not applied by `sb commit` by default.** Shown in `sb diff` as `ignored`. `--include-ignored` opts in. |
+| `.git/` internals (index, refs, objects, HEAD, logs, hooks, config) | Visible from the real repo. Writes, including every `git commit` made in the sandbox, are copied up into the upper dir, so the **real `.git` is never written by the sandbox**. | **Never applied by `sb commit`** (at any depth, so submodule git dirs are covered). `sb reset` discards them. They come back only through `sb git-fetch`. |
+| Commits made inside the sandbox | Live in the upper dir's `.git`. | `sb git-fetch NAME` imports them as `refs/sb/NAME/heads/*` and `refs/sb/NAME/tags/*`. Nothing outside objects and refs crosses over. Hooks and config never do. |
+| Uncommitted and untracked work, as git data | Upper-dir files. | `sb git-fetch --wip` records it as `refs/sb/NAME/wip` (a commit built from a temporary index inside the sandbox). |
+
+Because each instance's refs are namespaced under `refs/sb/NAME/`, two instances that both commit to `main` do not collide. Merge or cherry-pick with ordinary git.
+
+Use **either** `sb git-fetch` **or** `sb commit` for a given change, not both. `sb diff` summarizes unfetched commits (`git: 2 commits ahead of base; use sb git-fetch`), and `sb commit` warns when unfetched commits exist.
+
+### Base stability caveats
+
+- **The base is not frozen.** The lower dir is the live working tree. Switching branches, pulling, rebasing or committing on the host while an instance exists changes files underneath it. Overlayfs treats changes to the lower dir while mounted as undefined behavior. The commit-time conflict check catches *overwrites*, but nothing prevents drift or mixed views.
+- **Do not switch branches in the real repo after creating a sandbox.** `sb create` prints this warning for git workspaces. It then offers (y/n, interactive only) to install a `post-checkout` hook in the real repo that warns when a branch switch happens while sandboxes are still attached. Details are in M5.5.
+- **Copied-up files stay old.** Once a file is copied up (for example `.git/index` or a branch ref), the instance keeps its own version, even if the host later changes the original.
+- **Branch recorded at creation.** `sb create` records the real repo's HEAD ref and commit. `sb launch` and `sb exec` warn if the real repo is now on a different branch.
+
+### Garbage-collection caveats
+
+- **Pin the base.** `sb create` runs the equivalent of `git update-ref refs/sb/NAME/base HEAD` in the real repo. Without it, amending or rebasing on the host and then running `git gc` can prune commits that the instance's new commits are built on. `sb rm` removes the pin.
+- **No auto-gc in the sandbox.** The sandbox environment sets `gc.auto=0` and `maintenance.auto=false`, so a `git commit` cannot trigger a repack that rewrites many lower files through the overlay.
+- **Do not run `git gc`, `git repack` or `git maintenance` on the real repo while sandboxes are attached.** They delete and replace loose objects and pack files in the lower dir, which is undefined behavior for overlayfs. Note that host-side `git commit` can trigger auto-gc. Consider `git config gc.auto 0` while instances are attached. `sb doctor` and `sb status` should say when pins exist.
+- **Fetched objects are untrusted.** `sb git-fetch` verifies the bundle and fetches with `transfer.fsckObjects=true`. The host never runs git inside the instance's repo, because its config could execute commands (`core.fsmonitor`, `core.sshCommand`). Git runs inside the sandbox to create the bundle, and in the real repo to import it.
+
+### Backlog (not implemented, not scheduled)
+
+A **materialized checkout** mode would give each instance a private git dir with the real object store as a read-only alternate, a fixed base commit, and a checked-out worktree bind-mounted at the real workspace path. It would provide:
+
+- a stable base that does not drift, and no dependence on the live lower dir;
+- `--clean`: no untracked or ignored files from the real dir;
+- `--ignored=cow|snapshot|none` for build artifacts, and carrying uncommitted tracked changes in as a snapshot (`git stash create`).
+
+It depends on bind mounts whose source differs from the destination (with deny rules projected through the remap) so that absolute paths in venvs and build caches stay valid. The overlay-based design above is the intended approach until drift or the missing clean mode causes real problems.
