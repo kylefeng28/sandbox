@@ -490,15 +490,28 @@ def _resolve(name: str, data: dict, lookup: Lookup, stack: tuple,
 
 # --------------------------------------------------------------- tokens
 
+def _darwin_user_temp_dir() -> str:
+    """macOS per-user temp dir (``confstr(_CS_DARWIN_USER_TEMP_DIR)``, the
+    ``/var/folders/xx/yyy/T`` that ``$TMPDIR`` normally points at), resolved.
+    Elsewhere a placeholder that never exists (rules using it are darwin-only)."""
+    try:
+        return os.path.realpath(os.confstr(65537))   # 65537 = _CS_DARWIN_USER_TEMP_DIR
+    except (AttributeError, ValueError, OSError):
+        return "/var/empty/sb-no-darwin-user-temp-dir"
+
+
 def _expand_tokens(path: str, home: str, cwd: str, workspace: str, where: str) -> str:
     if path == "~" or path.startswith("~/"):
         path = home + path[1:]
+    if "$DARWIN_USER_TEMP_DIR" in path:
+        path = re.sub(r"\$DARWIN_USER_TEMP_DIR(?![A-Za-z0-9_])",
+                      lambda m: _darwin_user_temp_dir(), path)
     for tok, val in (("$WORKSPACE", workspace), ("$HOME", home), ("$CWD", cwd)):
         path = re.sub(re.escape(tok) + r"(?![A-Za-z0-9_])", lambda m, v=val: v, path)
     if "$" in path.replace("$$", ""):
         m = re.search(r"\$\w+", path)
         raise PolicyError(f"{where}: unknown token {m.group(0) if m else '$'!r} in path {path!r}"
-                          " (known: ~ $HOME $WORKSPACE $CWD @PATH)")
+                          " (known: ~ $HOME $WORKSPACE $CWD $DARWIN_USER_TEMP_DIR @PATH)")
     return path
 
 

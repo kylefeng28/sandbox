@@ -23,6 +23,13 @@ platform = "darwin"
 path = "/tmp"
 mode = "rw"
 
+# The per-user temp dir (/var/folders/xx/yyy/T, DARWIN_USER_TEMP_DIR,
+# confstr(_CS_DARWIN_USER_TEMP_DIR) names): many macOS tools and caches use it and TMPDIR usually points to it.
+[[path]]
+path = "$DARWIN_USER_TEMP_DIR"
+mode = "rw"
+platform = "darwin"
+
 # /usr/bin/git, clang, make, python3 ... are xcode-select shims that exec the real
 # binaries below; without this they fail with "xcrun: error: cannot be used within an App Sandbox".
 [[path]]
